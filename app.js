@@ -368,7 +368,7 @@
   let captchaToken = null;
   function loginView(t, err, info) {
     const shared = t.proj === "outpost" ? '<p class="note">One login covers both OB and VD.</p>' : "";
-    const ofrNew = t.proj === "ofr" ? '<p class="note">No Film Relics login yet? <a href="#" id="mk">Create one</a>, confirm the email, then sign in here.</p>' : "";
+    const ofrNew = t.proj === "ofr" ? '<p class="note">Use the same email and password as your OB login. First time, it sets up your Film Relics login with them.</p>' : "";
     app.innerHTML = `<form class="login" id="lf" autocomplete="on">
         <h2>${esc(t.name)}</h2>
         <p class="note">Sign in with your ${esc(t.host)} owner login. You stay signed in on this phone.</p>${shared}
@@ -386,19 +386,18 @@
       if (PROJECTS[t.proj].turnstile && !captchaToken) return loginMsg("One sec, finish the security check first.");
       $("go").disabled = true;
       const opts = captchaToken ? { captchaToken } : undefined;
-      const { error } = await client(t.proj).auth.signInWithPassword({ email: $("em").value.trim(), password: $("pw").value, options: opts });
-      if (error) return loginView(t, error.message);
+      const email = $("em").value.trim(), password = $("pw").value;
+      const { error } = await client(t.proj).auth.signInWithPassword({ email, password, options: opts });
+      if (error && t.proj === "ofr" && /invalid login credentials/i.test(error.message)) {
+        // first time on OFR: make the Film Relics login with the same email + password
+        const { error: e2 } = await client(t.proj).auth.signUp({ email, password });
+        if (e2) return loginView(t, e2.message);
+        return loginView(t, "", "Film Relics login made with your OB email and password. Owner access switches on in a minute; then tap Sign in again.");
+      }
+      if (error) return loginView(t, /not confirmed/i.test(error.message) ? "Almost there. Owner access is still switching on; try again in a minute." : error.message);
       show();
     };
-    const mk = $("mk");
-    if (mk) mk.onclick = async (e) => {
-      e.preventDefault();
-      const email = $("em").value.trim(), password = $("pw").value;
-      if (!email || password.length < 8) return loginMsg("Type the email and a password (8+ characters) first, then tap Create one.");
-      const { error } = await client(t.proj).auth.signUp({ email, password });
-      if (error) return loginView(t, error.message);
-      loginView(t, "", "Check " + email + " for the confirm link. After you confirm, ask Claude to switch on owner access, then sign in here.");
-    };
+    if (t.proj === "ofr") client("outpost").auth.getSession().then(({ data }) => { if (data.session && $("em") && !$("em").value) $("em").value = data.session.user.email; });
   }
   function loginMsg(m) { const n = app.querySelector(".note.warn"); if (n) n.textContent = m; }
   function mountCaptcha(sitekey) {
