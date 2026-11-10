@@ -16,7 +16,7 @@
   const TABS = [
     { id: "ob",  name: "Outpost Boyz",         host: "outpostboyz.com",        proj: "outpost", fn: "01_outpost_hq_ob_vd.sql" },
     { id: "vd",  name: "Vault Decks",          host: "vaultdeckstcg.com",      proj: "outpost", fn: "01_outpost_hq_ob_vd.sql" },
-    { id: "ofr", name: "Official Film Relics", host: "officialfilmrelics.com", proj: "ofr",     fn: "02_ofr_hq.sql", noRange: true },
+    { id: "ofr", name: "Official Film Relics", host: "officialfilmrelics.com", proj: "ofr",     fn: "02_ofr_hq.sql" },
     { id: "kl",  name: "Kinky Linxxx",         host: "kinkylinxxx.com",        proj: "kl",      fn: "03_kl_hq.sql" },
   ];
 
@@ -96,16 +96,20 @@
     if (error) throw error;
     return data;
   }
+  // Visitor stats (same shape on every site). Optional: if a site's tracking function isn't installed
+  // yet (or fails), the tab still draws and those tiles stay "not tracked yet".
+  const tr = (sb, fn, days) => sb.rpc(fn, { p_days: days }).then(({ data, error }) => (error ? null : data), () => null);
+  const withTr = async (main, trp) => { const [d, t] = await Promise.all([main, trp]); d.tr = t; return d; };
   const LOAD = {
-    ob: (sb, days) => rpc(sb, "hq_ob", { p_days: days }),
+    ob: (sb, days) => withTr(rpc(sb, "hq_ob", { p_days: days }), tr(sb, "hq_ob_traffic", days)),
     vd: async (sb, days) => { const [s, o] = await Promise.all([rpc(sb, "vd_stats", { p_days: days }), rpc(sb, "hq_vd")]); return { s, o }; },
-    ofr: (sb) => rpc(sb, "hq_ofr"),
-    kl: (sb, days) => rpc(sb, "hq_kl", { p_days: days }),
+    ofr: (sb, days) => withTr(rpc(sb, "hq_ofr"), tr(sb, "hq_traffic", days)),
+    kl: (sb, days) => withTr(rpc(sb, "hq_kl", { p_days: days }), tr(sb, "hq_traffic", days)),
   };
   const liveOf = {
-    ob: (d) => d && d.live && d.live.views && d.live.views.m5,
+    ob: (d) => d && (d.tr && d.tr.tracking_since ? d.tr.live : d.live && d.live.views && d.live.views.m5),
     vd: (d) => d && d.s && d.s.live,
-    ofr: (d) => d && d.checkouts_open,
+    ofr: (d) => d && ((d.tr && d.tr.live) || d.checkouts_open),
     kl: (d) => d && d.traffic && d.traffic.live,
   };
 
@@ -131,6 +135,14 @@
       ${x.more || ""}
       ${x.footnote ? `<p class="note">${x.footnote}</p>` : ""}`;
   }
+  // The 4 visitor tiles, from a site's hq_*traffic() result.
+  const since = (t) => (t.tracking_since && Date.now() - new Date(t.tracking_since) < 864e5 * t.days ? "counting since " + when(t.tracking_since) : "");
+  const visitTiles = (t) => [
+    kpi("On the site now", num(t.live), "visitors · last 5 min", "live"),
+    kpi("Visitors today", num(t.today), num(t.views_today) + " page views"),
+    kpi("Visitors · " + t.days + "d", num(t.visitors), since(t)),
+    kpi("Page views · " + t.days + "d", num(t.views)),
+  ];
   const qrow = (label, n, warn) => `<div class="row"><span>${esc(label)}</span><b style="${n && warn ? "color:var(--warn)" : ""}">${num(n)}</b></div>`;
   const attn = (n, what) => kpi("Needs attention", num(n), what, n ? "warn" : "");
 
@@ -142,12 +154,14 @@
     const games = ((L.plays && L.plays.games) || []).slice(0, 10).map((x) => ({ k: x.slug, n: x.plays }));
     const need = (ap.pending || 0) + (b.pending_claims || 0);
     const dev = [{ k: "mobile", n: v.mobile_today || 0 }, { k: "desktop", n: v.desktop_today || 0 }].filter((x) => x.n);
+    const T = d.tr && d.tr.tracking_since ? d.tr : null;
     return layout({
       kpis: [
+        ...(T ? visitTiles(T) : [
         kpi("On the site now", num(v.m5), "page views · last 5 min", "live"),
         kpi("Visitors today", "–", num(v.today) + " page views today · OB counts views only", "off"),
         kpi("Visitors · " + d.days + "d", "–", "OB counts page views only", "off"),
-        kpi("Page views · " + d.days + "d", num(g.views), "last hour " + num(v.h1)),
+        kpi("Page views · " + d.days + "d", num(g.views), "last hour " + num(v.h1))]),
         kpi("Sales today", money(s.cents_today), num(s.today) + " sold", "hot"),
         kpi("Revenue · all time", money(s.cents_total), num(s.total) + " sales · " + money(g.cents) + " in " + d.days + "d"),
         kpi("Signups", num(u.subscribers_total), "email list · +" + num(g.subs) + " in " + d.days + "d · " + num(u.total) + " accounts"),
@@ -155,17 +169,19 @@
       ],
       highlightsTitle: "Views · last 24 hours",
       highlights: hourChart(ser.hours, ser.views),
-      chartTitle: "Page views per day · " + d.days + "d",
-      chart: dayChart(g.daily, d.days),
+      chartTitle: (T ? "Visitors per day · " : "Page views per day · ") + d.days + "d",
+      chart: T ? dayChart(T.daily, d.days, "visitors") : dayChart(g.daily, d.days),
       funnel: { title: "Funnel · today", list: [
         { k: "Page views", n: v.today || 0 }, { k: "Save Lost Angeles page views", n: v.sla_page_today || 0 },
         { k: "New accounts", n: u.today || 0 }, { k: "Bought", n: s.today || 0 }] },
       recentTitle: "Recent orders",
       recent: (s.latest || []).length ? s.latest.map((x) =>
         `<div class="item"><span class="t">${money(x.cents)}</span> · ${esc(x.tag || "guest")} <span class="m">· Save Lost Angeles · ${when(x.at)}</span></div>`).join("") : '<p class="empty">No sales yet.</p>',
-      refs: (v.top_refs || []).length ? v.top_refs.map((x) => ({ k: x.ref, n: x.n })) : [],
-      pages: g.pages,
-      devices: dev,
+      refs: T ? T.refs : (v.top_refs || []).length ? v.top_refs.map((x) => ({ k: x.ref, n: x.n })) : [],
+      pages: T ? T.pages : g.pages,
+      devices: T ? T.devices : dev,
+      countries: T && T.countries.length ? T.countries : null,
+      langs: T && T.langs.length ? T.langs : null,
       more: `<div class="grid">
           ${box("Most played", bars(games))}
           ${box("Latest email signups", (d.subs_latest || []).length ? d.subs_latest.map((x) =>
@@ -174,7 +190,8 @@
             `<div class="item"><div class="t">${esc(x.name || "")} · ${esc(x.service || "")}</div><div class="m">${esc(x.email || "")} · ${ago(x.at)}</div></div>`).join("") : '<p class="empty">No leads yet.</p>')}
           ${box("More", qrow("Accounts", u.total) + qrow("Gamertags", u.gamertags) + qrow("Bounty entries", b.entries) + qrow("Scores today", L.plays && L.plays.scores_today) + qrow("Linked devices", d.devices) + qrow("Approvals approved / building", (ap.approved || 0) + (ap.building || 0)))}
         </div>`,
-      footnote: "Where they came from and Devices are today only. Admin visits aren't counted.",
+      footnote: T ? "Admin and owner pages aren't counted. Countries and languages start from when visitor tracking went on."
+        : "Where they came from and Devices are today only. Admin visits aren't counted.",
     });
   };
 
@@ -233,9 +250,10 @@
         <span class="chip ${x.status === "paid" ? "warn" : /refund/.test(x.status) ? "dim" : "good"}">${x.status === "paid" ? "Paid · to ship" : esc(x.status)}</span></div>`;
     const orders = Object.entries(m.orders || {}).map(([k, n]) => `<span class="chip">${esc(k.replace(/_/g, " "))} ${n}</span>`).join("");
     const need = (s.to_ship || 0) + (c.failed_claims_24h || 0);
+    const T = d.tr && d.tr.tracking_since ? d.tr : null;
     return layout({
       kpis: [
-        off("On the site now"), off("Visitors today"), off("Visitors · range"), off("Page views · range"),
+        ...(T ? visitTiles(T) : [off("On the site now"), off("Visitors today"), off("Visitors · range"), off("Page views · range")]),
         kpi("Sales today", money(s.cents_today), num(s.today) + " sold", "hot"),
         kpi("Revenue · all time", money(s.cents), num(s.count) + " online · " + num(st.sold || 0) + "/" + cards.length + " cards sold"),
         kpi("Signups", num(w.total), "waitlist · +" + num(w.today) + " today · " + num(c.accounts) + " collector accounts"),
@@ -248,10 +266,13 @@
         { k: "In checkout now", n: d.checkouts_open || 0 }, { k: "Sold", n: st.sold || 0 }, { k: "Claimed by owner", n: c.claimed_cards || 0 }] },
       recentTitle: "Recent orders",
       recent: (d.recent || []).length ? d.recent.map(sale).join("") : '<p class="empty">No online sales yet.</p>',
+      ...(T ? { chartTitle: "Visitors per day · " + d.days + "d", chart: dayChart(T.daily, d.days, "visitors"),
+        refs: T.refs, pages: T.pages, countries: T.countries, devices: T.devices, langs: T.langs } : {}),
       more: box("Collectors and marketplace", qrow("Collector accounts", c.accounts) + qrow("Signups today", c.signups_today) + qrow("Cards claimed", c.claimed_cards)
         + qrow("Failed card claims · 24h", c.failed_claims_24h, 1) + qrow("Waitlist emailed", w.notified) + qrow("Refunds", s.refunded, 1)
         + qrow("Active listings", m.listings) + qrow("Pending offers", m.offers) + (orders ? `<div style="margin-top:6px">${orders}</div>` : "")),
-      footnote: "Film Relics has no visitor tracking yet, so visitor numbers are blank.",
+      footnote: T ? 'Tip: put <b>?ref=whatnot</b> or <b>?ref=tiktok</b> on links you post and they show up by name under "Where they came from".'
+        : "Film Relics' visitor counter is ready and switches on with the site's next update.",
     });
   };
 
@@ -259,6 +280,7 @@
     const s = d.stats || {}, t = d.traffic || {}, w = d.waitlist || {}, q = d.queues || {}, g = d.gate || {};
     const thr = s.launch_threshold || 50, live = s.live_creators || 0;
     const need = (q.reports_open || 0) + (q.issues_open || 0) + (q.collab_reports || 0) + (s.id_pending || 0) + (s.pending_content || 0);
+    const T = d.tr && d.tr.tracking_since ? d.tr : null;
     return layout({
       kpis: [
         kpi("On the site now", num(t.live), "visitors · last 5 min", "live"),
@@ -286,6 +308,7 @@
         `<div class="item"><div class="t">${esc(x.name || "(no name)")}${x.handle ? " · @" + esc(x.handle) : ""}</div>
          <div><span class="chip ${x.status === "approved" ? "good" : "warn"}">${esc(x.status)}</span><span class="chip ${x.verif === "verified" ? "good" : "dim"}">ID ${esc(x.verif)}</span>${x.pro ? '<span class="chip acc">PRO</span>' : ""}<span class="chip dim">${ago(x.at)}</span></div></div>`).join("") : '<p class="empty">None yet.</p>',
       refs: t.refs, pages: t.pages,
+      countries: T ? T.countries : null, devices: T ? T.devices : null, langs: T ? T.langs : null,
       more: `<div class="grid">
           ${box("Needs attention", qrow("Profiles to review", s.pending_content, 1) + qrow("ID checks pending", s.id_pending, 1) + qrow("Open reports", q.reports_open, 1)
             + qrow("Open issue reports", q.issues_open, 1) + qrow("Collab reports", q.collab_reports, 1) + qrow("Tag suggestions", q.tag_suggestions)
