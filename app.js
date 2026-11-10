@@ -110,54 +110,76 @@
   };
 
   // ---------- renderers ----------
+  // Every tab returns the SAME shape, drawn by one layout, so all 4 sites read alike:
+  // 8 tiles (same order) -> this site's highlights -> visitors per day -> funnel -> recent -> 5 breakdowns.
+  const OFF = "not tracked on this site yet";
+  const off = (label) => kpi(label, "–", OFF, "off");
+  const offBox = (title) => box(title, `<p class="empty">${OFF}</p>`, "offbox");
+  function layout(x) {
+    return `<div class="kpis">${x.kpis.join("")}</div>
+      ${x.highlights ? box(x.highlightsTitle || "This site", x.highlights) : ""}
+      ${x.chart ? box(x.chartTitle, x.chart) : offBox("Visitors per day")}
+      ${x.funnel ? box(x.funnel.title, bars(x.funnel.list, null, "funnel") + (x.funnel.note ? `<p class="note">${x.funnel.note}</p>` : "")) : offBox("Funnel")}
+      ${box(x.recentTitle, x.recent)}
+      <div class="grid">
+        ${x.refs ? box("Where they came from", bars(x.refs)) : offBox("Where they came from")}
+        ${x.pages ? box("Pages", bars(x.pages, x.pageLabel)) : offBox("Pages")}
+        ${x.countries ? box("Countries", bars(x.countries, COUNTRY)) : offBox("Countries")}
+        ${x.devices ? box("Devices", bars(x.devices, (k) => (k ? k[0].toUpperCase() + k.slice(1) : k))) : offBox("Devices")}
+        ${x.langs ? box("Languages", bars(x.langs, LANG)) : offBox("Languages")}
+      </div>
+      ${x.more || ""}
+      ${x.footnote ? `<p class="note">${x.footnote}</p>` : ""}`;
+  }
+  const qrow = (label, n, warn) => `<div class="row"><span>${esc(label)}</span><b style="${n && warn ? "color:var(--warn)" : ""}">${num(n)}</b></div>`;
+  const attn = (n, what) => kpi("Needs attention", num(n), what, n ? "warn" : "");
+
   const R = {};
 
   R.ob = function (d) {
     const L = d.live || {}, v = L.views || {}, s = L.sales || {}, u = L.signups || {}, g = d.range || {}, ser = L.series || {};
-    const ap = d.approvals || {};
+    const ap = d.approvals || {}, b = L.bounty || {};
     const games = ((L.plays && L.plays.games) || []).slice(0, 10).map((x) => ({ k: x.slug, n: x.plays }));
-    return `<div class="kpis">
-        ${kpi("Views · last 5 min", num(v.m5), "last hour " + num(v.h1), "live")}
-        ${kpi("Views today", num(v.today), `${num(v.mobile_today)} phone · ${num(v.desktop_today)} desktop`)}
-        ${kpi("Views · " + d.days + "d", num(g.views))}
-        ${kpi("Sales today", money(s.cents_today), num(s.today) + " sold", "hot")}
-        ${kpi("Revenue · all time", money(s.cents_total), num(s.total) + " sales · " + money(g.cents) + " in " + d.days + "d")}
-        ${kpi("Accounts", num(u.total), "+" + num(u.today) + " today · +" + num(g.signups) + " in " + d.days + "d")}
-        ${kpi("Email list", num(u.subscribers_total), "+" + num(u.subscribers_today) + " today · +" + num(g.subs) + " in " + d.days + "d")}
-        ${kpi("Approvals waiting", num(ap.pending || 0), `${num(ap.approved || 0)} approved · ${num(ap.building || 0)} building`, ap.pending ? "warn" : "")}
-      </div>
-      ${box("Views · last 24 hours", hourChart(ser.hours, ser.views))}
-      ${box("Views per day · " + d.days + "d", dayChart(g.daily, d.days))}
-      <div class="grid">
-        ${box("Top pages today", bars((v.top_pages || []).map((x) => ({ k: x.path, n: x.n }))))}
-        ${box("Where they came from today", bars((v.top_refs || []).map((x) => ({ k: x.ref, n: x.n }))))}
-        ${box("Top pages · " + d.days + "d", bars(g.pages))}
-        ${box("Most played", bars(games))}
-      </div>
-      ${box("Latest sales", (s.latest || []).length ? s.latest.map((x) =>
-        `<div class="item"><span class="t">${money(x.cents)}</span> · ${esc(x.tag || "guest")} <span class="m">· ${when(x.at)}</span></div>`).join("") : '<p class="empty">No sales yet.</p>')}
-      <div class="grid">
-        ${box("Latest email signups", (d.subs_latest || []).length ? d.subs_latest.map((x) =>
-          `<div class="item"><div class="t">${esc(x.email)}</div><div class="m">${esc(x.source || "")} · ${ago(x.at)}</div></div>`).join("") : '<p class="empty">None yet.</p>')}
-        ${box("Hire the Lab leads", (d.leads || []).length ? d.leads.map((x) =>
-          `<div class="item"><div class="t">${esc(x.name || "")} · ${esc(x.service || "")}</div><div class="m">${esc(x.email || "")} · ${ago(x.at)}</div></div>`).join("") : '<p class="empty">No leads yet.</p>')}
-      </div>
-      <div class="kpis">
-        ${kpi("Bounty entries", num(L.bounty && L.bounty.entries))}
-        ${kpi("Bounty claims", num(L.bounty && L.bounty.pending_claims), "pending")}
-        ${kpi("Scores today", num(L.plays && L.plays.scores_today))}
-        ${kpi("Linked devices", num(d.devices))}
-      </div>
-      <p class="note">Outpost Boyz logs page views (no visitor id), so these are views, not unique people. Admin visits aren't counted.</p>`;
+    const need = (ap.pending || 0) + (b.pending_claims || 0);
+    const dev = [{ k: "mobile", n: v.mobile_today || 0 }, { k: "desktop", n: v.desktop_today || 0 }].filter((x) => x.n);
+    return layout({
+      kpis: [
+        kpi("On the site now", num(v.m5), "page views · last 5 min", "live"),
+        kpi("Visitors today", "–", num(v.today) + " page views today · OB counts views only", "off"),
+        kpi("Visitors · " + d.days + "d", "–", "OB counts page views only", "off"),
+        kpi("Page views · " + d.days + "d", num(g.views), "last hour " + num(v.h1)),
+        kpi("Sales today", money(s.cents_today), num(s.today) + " sold", "hot"),
+        kpi("Revenue · all time", money(s.cents_total), num(s.total) + " sales · " + money(g.cents) + " in " + d.days + "d"),
+        kpi("Signups", num(u.subscribers_total), "email list · +" + num(g.subs) + " in " + d.days + "d · " + num(u.total) + " accounts"),
+        attn(need, `${num(ap.pending || 0)} approvals · ${num(b.pending_claims || 0)} bounty claims`),
+      ],
+      highlightsTitle: "Views · last 24 hours",
+      highlights: hourChart(ser.hours, ser.views),
+      chartTitle: "Page views per day · " + d.days + "d",
+      chart: dayChart(g.daily, d.days),
+      funnel: { title: "Funnel · today", list: [
+        { k: "Page views", n: v.today || 0 }, { k: "Save Lost Angeles page views", n: v.sla_page_today || 0 },
+        { k: "New accounts", n: u.today || 0 }, { k: "Bought", n: s.today || 0 }] },
+      recentTitle: "Recent orders",
+      recent: (s.latest || []).length ? s.latest.map((x) =>
+        `<div class="item"><span class="t">${money(x.cents)}</span> · ${esc(x.tag || "guest")} <span class="m">· Save Lost Angeles · ${when(x.at)}</span></div>`).join("") : '<p class="empty">No sales yet.</p>',
+      refs: (v.top_refs || []).length ? v.top_refs.map((x) => ({ k: x.ref, n: x.n })) : [],
+      pages: g.pages,
+      devices: dev,
+      more: `<div class="grid">
+          ${box("Most played", bars(games))}
+          ${box("Latest email signups", (d.subs_latest || []).length ? d.subs_latest.map((x) =>
+            `<div class="item"><div class="t">${esc(x.email)}</div><div class="m">${esc(x.source || "")} · ${ago(x.at)}</div></div>`).join("") : '<p class="empty">None yet.</p>')}
+          ${box("Hire the Lab leads", (d.leads || []).length ? d.leads.map((x) =>
+            `<div class="item"><div class="t">${esc(x.name || "")} · ${esc(x.service || "")}</div><div class="m">${esc(x.email || "")} · ${ago(x.at)}</div></div>`).join("") : '<p class="empty">No leads yet.</p>')}
+          ${box("More", qrow("Accounts", u.total) + qrow("Gamertags", u.gamertags) + qrow("Bounty entries", b.entries) + qrow("Scores today", L.plays && L.plays.scores_today) + qrow("Linked devices", d.devices) + qrow("Approvals approved / building", (ap.approved || 0) + (ap.building || 0)))}
+        </div>`,
+      footnote: "Where they came from and Devices are today only. Admin visits aren't counted.",
+    });
   };
 
   R.vd = function (d) {
     const s = d.s || {}, o = d.o || {}, t = o.totals || {}, f = s.funnel || {}, em = o.emails || {}, wl = o.waitlist || {};
-    const funnel = [
-      { k: "Visited the builder", n: f.visited || 0 }, { k: "Started building", n: f.built || 0 },
-      { k: "Opened the checkout form", n: f.form || 0 }, { k: "Got a shipping price", n: f.quoted || 0 },
-      { k: "Went to checkout", n: f.checkout || 0 }, { k: "Paid", n: f.paid || 0 },
-    ];
     const PAGES = { "/preorder.html": "Vault Deck builder", "/": "Home", "/mini.html": "Mini (coming soon)", "/wall.html": "LED Wall (coming soon)", "/terms.html": "Terms", "/privacy.html": "Privacy" };
     const order = (x) => {
       const shipped = x.status === "shipped", need = x.is_custom && !x.specs_at;
@@ -170,30 +192,35 @@
         ${x.has_label ? '<span class="chip good">Label bought</span>' : ""}${x.ship_cents ? `<span class="chip dim">ship paid ${money(+x.ship_cents)}</span>` : ""}</div></div>`;
     };
     const orders = o.orders || [];
-    return `<div class="kpis">
-        ${kpi("On the site now", num(s.live), "", "live")}
-        ${kpi("Visitors today", num(s.today))}
-        ${kpi("Visitors · " + s.days + "d", num(s.visitors))}
-        ${kpi("Page views · " + s.days + "d", num(s.views))}
-        ${kpi("Orders today", num(t.today), money(t.cents_today), "hot")}
-        ${kpi("Revenue · all time", money(t.cents), num(t.paid) + " orders · " + num(f.paid) + " in " + s.days + "d")}
-        ${kpi("Build queue", num(t.queued), num(t.shipped) + " shipped" + (t.need_specs ? ` · <span style="color:var(--warn)">${t.need_specs} need details</span>` : ""))}
-        ${kpi("Waitlist", num(wl.total), Object.entries(wl.by_product || {}).map(([k, n]) => esc(k) + " " + n).join(" · ") || "signups")}
-      </div>
-      ${box("Email queue", `<div>${["pending", "sent", "failed", "error"].filter((k) => em[k] != null || k !== "error").map((k) =>
-          `<span class="chip ${!em[k] ? "dim" : k === "sent" ? "good" : "warn"}">${k} ${num(em[k] || 0)}</span>`).join("")}</div>
-        ${(em.pending || 0) > 0 ? `<p class="note warn">${num(em.pending)} email(s) waiting to send. If this keeps growing, the email service isn't connected.</p>` : ""}
-        ${(o.emails_failed || []).map((x) => `<div class="item"><div class="m">${esc(x.kind)} · ${ago(x.at)} · ${esc(x.error || "")}</div></div>`).join("")}`)}
-      ${box("Visitors per day", dayChart(s.daily, s.days, "visitors"))}
-      ${box("Checkout funnel · " + s.days + "d", bars(funnel, null, "funnel") + `<p class="note">${pct(f.paid || 0, f.visited || 0)} of builder visitors paid.</p>`)}
-      ${box("Recent orders", orders.length ? orders.slice(0, 20).map(order).join("") : '<p class="empty">No orders yet.</p>')}
-      <div class="grid">
-        ${box("Where they came from", bars(s.refs))}
-        ${box("Pages", bars(s.pages, (k) => PAGES[k] || k))}
-        ${box("Countries", bars(s.countries, COUNTRY))}
-        ${box("Devices", bars(s.devices, (k) => (k ? k[0].toUpperCase() + k.slice(1) : k)))}
-        ${box("Languages", bars(s.langs, LANG))}
-      </div>`;
+    const failed = (em.failed || 0) + (em.error || 0);
+    const need = (t.need_specs || 0) + failed;
+    return layout({
+      kpis: [
+        kpi("On the site now", num(s.live), "visitors · last 5 min", "live"),
+        kpi("Visitors today", num(s.today)),
+        kpi("Visitors · " + s.days + "d", num(s.visitors)),
+        kpi("Page views · " + s.days + "d", num(s.views)),
+        kpi("Sales today", money(t.cents_today), num(t.today) + " orders", "hot"),
+        kpi("Revenue · all time", money(t.cents), num(t.paid) + " orders · " + num(f.paid) + " in " + s.days + "d"),
+        kpi("Signups", num(wl.total), "waitlist" + (Object.keys(wl.by_product || {}).length ? " · " + Object.entries(wl.by_product).map(([k, n]) => esc(k) + " " + n).join(" · ") : "")),
+        attn(need, `${num(t.need_specs || 0)} custom waiting on details · ${num(failed)} emails failed`),
+      ],
+      highlightsTitle: "Build queue and emails",
+      highlights: qrow("In line to build", t.queued) + qrow("Shipped", t.shipped) + qrow("Custom waiting on details", t.need_specs, 1)
+        + qrow("Emails waiting to send", em.pending, 1) + qrow("Emails sent", em.sent) + qrow("Emails failed", failed, 1)
+        + ((em.pending || 0) > 0 ? `<p class="note warn">If "waiting to send" keeps growing, the email service isn't connected.</p>` : "")
+        + (o.emails_failed || []).map((x) => `<div class="item"><div class="m">${esc(x.kind)} · ${ago(x.at)} · ${esc(x.error || "")}</div></div>`).join(""),
+      chartTitle: "Visitors per day · " + s.days + "d",
+      chart: dayChart(s.daily, s.days, "visitors"),
+      funnel: { title: "Funnel · " + s.days + "d", note: pct(f.paid || 0, f.visited || 0) + " of builder visitors paid.", list: [
+        { k: "Visited the builder", n: f.visited || 0 }, { k: "Started building", n: f.built || 0 },
+        { k: "Opened the checkout form", n: f.form || 0 }, { k: "Got a shipping price", n: f.quoted || 0 },
+        { k: "Went to checkout", n: f.checkout || 0 }, { k: "Paid", n: f.paid || 0 }] },
+      recentTitle: "Recent orders",
+      recent: orders.length ? orders.slice(0, 20).map(order).join("") : '<p class="empty">No orders yet.</p>',
+      refs: s.refs, pages: s.pages, pageLabel: (k) => PAGES[k] || k, countries: s.countries, devices: s.devices, langs: s.langs,
+      footnote: 'Tip: put <b>?ref=tiktok</b> or <b>?ref=whatnot</b> on links you post and they show up by name under "Where they came from".',
+    });
   };
 
   R.ofr = function (d) {
@@ -205,64 +232,69 @@
         <div class="m">${esc(addr(x.shipping && x.shipping.name, x.shipping))}</div>
         <span class="chip ${x.status === "paid" ? "warn" : /refund/.test(x.status) ? "dim" : "good"}">${x.status === "paid" ? "Paid · to ship" : esc(x.status)}</span></div>`;
     const orders = Object.entries(m.orders || {}).map(([k, n]) => `<span class="chip">${esc(k.replace(/_/g, " "))} ${n}</span>`).join("");
-    return `<div class="kpis">
-        ${kpi("Sales today", money(s.cents_today), num(s.today) + " sold", "hot")}
-        ${kpi("Revenue · online", money(s.cents), num(s.count) + " checkouts" + (s.refunded ? " · " + s.refunded + " refunded" : ""))}
-        ${kpi("Cards sold", num(st.sold || 0) + "<span style='font-size:16px;color:var(--dim)'> / " + cards.length + "</span>", "incl. sold off-site")}
-        ${kpi("On sale now", num(st.live || 0), num(st.upcoming || 0) + " upcoming · " + num(st.hidden || 0) + " hidden")}
-        ${kpi("In checkout now", num(d.checkouts_open), "cards on hold", d.checkouts_open ? "live" : "")}
-        ${kpi("To ship", num(s.to_ship), "paid, not shipped", s.to_ship ? "warn" : "")}
-        ${kpi("Waitlist", num(w.total), "+" + num(w.today) + " today · " + num(w.notified) + " emailed")}
-        ${kpi("Collector accounts", num(c.accounts), num(c.claimed_cards) + " cards claimed")}
-      </div>
-      ${box("Cards", `<div class="cards">${cards.map((x) => `<div class="cardno ${esc(x.state)}"><b>${esc(x.no)}</b>${STATE[x.state] || esc(x.state)}<br>${x.price ? money(x.price) : "–"}${x.waitlist ? `<br><span style="color:var(--acc)">${x.waitlist} waiting</span>` : ""}</div>`).join("")}</div>`)}
-      ${box("Recent sales", (d.recent || []).length ? d.recent.map(sale).join("") : '<p class="empty">No online sales yet.</p>')}
-      ${box("Collectors & marketplace", `
-        <div class="row"><span>Signups today</span><b>${num(c.signups_today)}</b></div>
-        <div class="row"><span>Failed card claims · 24h</span><b>${num(c.failed_claims_24h)}</b></div>
-        <div class="row"><span>Active listings</span><b>${num(m.listings)}</b></div>
-        <div class="row"><span>Pending offers</span><b>${num(m.offers)}</b></div>
-        ${orders ? `<div style="margin-top:6px">${orders}</div>` : ""}`)}
-      <p class="note">Film Relics has no visitor tracking yet, so there are no visitor numbers on this tab.</p>`;
+    const need = (s.to_ship || 0) + (c.failed_claims_24h || 0);
+    return layout({
+      kpis: [
+        off("On the site now"), off("Visitors today"), off("Visitors · range"), off("Page views · range"),
+        kpi("Sales today", money(s.cents_today), num(s.today) + " sold", "hot"),
+        kpi("Revenue · all time", money(s.cents), num(s.count) + " online · " + num(st.sold || 0) + "/" + cards.length + " cards sold"),
+        kpi("Signups", num(w.total), "waitlist · +" + num(w.today) + " today · " + num(c.accounts) + " collector accounts"),
+        attn(need, `${num(s.to_ship || 0)} to ship · ${num(c.failed_claims_24h || 0)} failed claims`),
+      ],
+      highlightsTitle: "Cards · " + num(st.live || 0) + " on sale · " + num(d.checkouts_open || 0) + " in checkout",
+      highlights: `<div class="cards">${cards.map((x) => `<div class="cardno ${esc(x.state)}"><b>${esc(x.no)}</b>${STATE[x.state] || esc(x.state)}<br>${x.price ? money(x.price) : "–"}${x.waitlist ? `<br><span style="color:var(--acc)">${x.waitlist} waiting</span>` : ""}</div>`).join("")}</div>`,
+      funnel: { title: "Funnel · all time", list: [
+        { k: "Cards on sale now", n: st.live || 0 }, { k: "Waitlist signups", n: w.total || 0 },
+        { k: "In checkout now", n: d.checkouts_open || 0 }, { k: "Sold", n: st.sold || 0 }, { k: "Claimed by owner", n: c.claimed_cards || 0 }] },
+      recentTitle: "Recent orders",
+      recent: (d.recent || []).length ? d.recent.map(sale).join("") : '<p class="empty">No online sales yet.</p>',
+      more: box("Collectors and marketplace", qrow("Collector accounts", c.accounts) + qrow("Signups today", c.signups_today) + qrow("Cards claimed", c.claimed_cards)
+        + qrow("Failed card claims · 24h", c.failed_claims_24h, 1) + qrow("Waitlist emailed", w.notified) + qrow("Refunds", s.refunded, 1)
+        + qrow("Active listings", m.listings) + qrow("Pending offers", m.offers) + (orders ? `<div style="margin-top:6px">${orders}</div>` : "")),
+      footnote: "Film Relics has no visitor tracking yet, so visitor numbers are blank.",
+    });
   };
 
   R.kl = function (d) {
     const s = d.stats || {}, t = d.traffic || {}, w = d.waitlist || {}, q = d.queues || {}, g = d.gate || {};
     const thr = s.launch_threshold || 50, live = s.live_creators || 0;
-    const funnel = [
-      { k: "Saw the age gate", n: g.views || 0 }, { k: "Passed the age gate", n: g.passes || 0 },
-      { k: "Made an account", n: s.signups_total || 0 }, { k: "Creator profiles", n: s.profiles_total || 0 },
-      { k: "Live verified creators", n: live },
-    ];
-    const qrow = (label, n, warn) => `<div class="row"><span>${esc(label)}</span><b style="${n && warn ? "color:var(--warn)" : ""}">${num(n)}</b></div>`;
-    return `<div class="kpis">
-        ${kpi("On the site now", num(t.live), "", "live")}
-        ${kpi("Visitors today", num(t.today), num(t.views_today) + " views")}
-        ${kpi("Visitors · " + d.days + "d", num(t.visitors))}
-        ${kpi("Page views · " + d.days + "d", num(t.views))}
-        <div class="kpi wide hot"><div class="l">Verified creators toward launch</div><div class="n">${num(live)} <span style="font-size:16px;color:var(--dim)">/ ${thr}</span>
+    const need = (q.reports_open || 0) + (q.issues_open || 0) + (q.collab_reports || 0) + (s.id_pending || 0) + (s.pending_content || 0);
+    return layout({
+      kpis: [
+        kpi("On the site now", num(t.live), "visitors · last 5 min", "live"),
+        kpi("Visitors today", num(t.today), num(t.views_today) + " views"),
+        kpi("Visitors · " + d.days + "d", num(t.visitors)),
+        kpi("Page views · " + d.days + "d", num(t.views)),
+        kpi("Sales today", "–", "no payments on KL yet", "off"),
+        kpi("Revenue · all time", "–", num(s.pro_creators) + " PRO creators (comped)", "off"),
+        kpi("Signups", num(s.signups_total), "+" + num(s.signups_24h) + " today · " + num(w.total) + " on fan waitlist"),
+        attn(need, `${num(s.pending_content)} to review · ${num(s.id_pending)} ID · ${num(q.reports_open)} reports`),
+      ],
+      highlightsTitle: "Verified creators toward launch",
+      highlights: `<div class="n" style="font-size:28px;font-weight:800">${num(live)} <span style="font-size:16px;color:var(--dim)">/ ${thr}</span>
           ${s.launched ? '<span class="chip good" style="vertical-align:middle">Launched</span>' : '<span class="chip warn" style="vertical-align:middle">Pre-launch</span>'}</div>
-          <div class="prog"><i style="width:${Math.min(100, (live / thr) * 100)}%"></i></div>
-          <div class="s">${num(s.id_submitted)} sent ID · ${num(s.id_pending)} ID pending · ${num(s.pending_content)} profile(s) to review · ${num(s.founding_filled)} founding spots used</div></div>
-        ${kpi("Signups · 24h", num(s.signups_24h), num(s.signups_7d) + " in 7d (prev " + num(s.signups_prev_7d) + ")")}
-        ${kpi("Accounts", num(s.signups_total), num(s.fans) + " fans · " + num(s.profiles_total) + " creators")}
-        ${kpi("Fan waitlist", num(w.total), "+" + num(w.today) + " today · +" + num(w.range) + " in " + d.days + "d")}
-        ${kpi("PRO creators", num(s.pro_creators), num(s.open_to_collab) + " open to collab")}
-      </div>
-      ${box("Needs attention", qrow("Open reports", q.reports_open, 1) + qrow("Open issue reports", q.issues_open, 1) + qrow("Collab reports", q.collab_reports, 1)
-        + qrow("ID checks pending", s.id_pending, 1) + qrow("Profiles to review", s.pending_content, 1) + qrow("Tag suggestions", q.tag_suggestions, 0)
-        + qrow("Creator grants waiting for signup", q.pending_creator_grants, 0) + qrow("Industry emails queued", q.pending_industry_emails, 1))}
-      ${box("Visitors per day", dayChart(t.daily, d.days))}
-      ${box("Funnel · all time", bars(funnel, null, "funnel") + `<p class="note">${pct(g.passes, g.views)} pass the age gate.</p>`)}
-      <div class="grid">
-        ${box("Where they came from", bars(t.refs))}
-        ${box("Pages", bars(t.pages))}
-      </div>
-      ${box("Engagement", qrow("Saves", s.saves_total) + qrow("Link clicks out", s.link_clicks) + qrow("Fans who saved someone", s.fans_engaged)
-        + qrow("Tag follows", s.tag_follows) + qrow("Swipes · 7d", s.swipes_7d) + qrow("Referrals", s.referrals_total) + qrow("Deleted accounts · 7d", s.deleted_7d))}
-      ${box("Newest creators", (d.recent_creators || []).length ? d.recent_creators.map((x) =>
+        <div class="prog"><i style="width:${Math.min(100, (live / thr) * 100)}%"></i></div>
+        <p class="note">${num(s.id_submitted)} sent ID · ${num(s.founding_filled)} founding spots used · ${num(s.open_to_collab)} open to collab · ${num(s.fans)} fans</p>`,
+      chartTitle: "Visitors per day · " + d.days + "d",
+      chart: dayChart(t.daily, d.days),
+      funnel: { title: "Funnel · all time", note: pct(g.passes, g.views) + " pass the age gate.", list: [
+        { k: "Saw the age gate", n: g.views || 0 }, { k: "Passed the age gate", n: g.passes || 0 },
+        { k: "Made an account", n: s.signups_total || 0 }, { k: "Creator profiles", n: s.profiles_total || 0 },
+        { k: "Live verified creators", n: live }] },
+      recentTitle: "Recent signups · creators",
+      recent: (d.recent_creators || []).length ? d.recent_creators.map((x) =>
         `<div class="item"><div class="t">${esc(x.name || "(no name)")}${x.handle ? " · @" + esc(x.handle) : ""}</div>
-         <div><span class="chip ${x.status === "approved" ? "good" : "warn"}">${esc(x.status)}</span><span class="chip ${x.verif === "verified" ? "good" : "dim"}">ID ${esc(x.verif)}</span>${x.pro ? '<span class="chip acc">PRO</span>' : ""}<span class="chip dim">${ago(x.at)}</span></div></div>`).join("") : '<p class="empty">None yet.</p>')}`;
+         <div><span class="chip ${x.status === "approved" ? "good" : "warn"}">${esc(x.status)}</span><span class="chip ${x.verif === "verified" ? "good" : "dim"}">ID ${esc(x.verif)}</span>${x.pro ? '<span class="chip acc">PRO</span>' : ""}<span class="chip dim">${ago(x.at)}</span></div></div>`).join("") : '<p class="empty">None yet.</p>',
+      refs: t.refs, pages: t.pages,
+      more: `<div class="grid">
+          ${box("Needs attention", qrow("Profiles to review", s.pending_content, 1) + qrow("ID checks pending", s.id_pending, 1) + qrow("Open reports", q.reports_open, 1)
+            + qrow("Open issue reports", q.issues_open, 1) + qrow("Collab reports", q.collab_reports, 1) + qrow("Tag suggestions", q.tag_suggestions)
+            + qrow("Creator grants waiting for signup", q.pending_creator_grants) + qrow("Industry emails queued", q.pending_industry_emails, 1))}
+          ${box("Engagement", qrow("Saves", s.saves_total) + qrow("Link clicks out", s.link_clicks) + qrow("Fans who saved someone", s.fans_engaged)
+            + qrow("Tag follows", s.tag_follows) + qrow("Swipes · 7d", s.swipes_7d) + qrow("Referrals", s.referrals_total)
+            + qrow("Signups · 7d (prev 7d)", s.signups_7d) + qrow("Deleted accounts · 7d", s.deleted_7d))}
+        </div>`,
+    });
   };
 
   // ---------- state + views ----------
