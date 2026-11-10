@@ -3,6 +3,8 @@
 // KL is kept apart: its own project, own login, own key; no KL data ever goes to another backend (or the reverse).
 (function () {
   "use strict";
+  // never run inside someone else's frame (GitHub Pages can't send X-Frame-Options)
+  if (window.self !== window.top) { document.body.innerHTML = ""; window.top.location = window.self.location.href; return; }
 
   const PROJECTS = {
     outpost: { url: "https://duogqviqgmbaynfrhrmq.supabase.co", key: "sb_publishable_2BlS9dXgQdHF04kUtp-b9A_FbfqTzyh" },
