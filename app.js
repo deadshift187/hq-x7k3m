@@ -102,7 +102,11 @@
   const withTr = async (main, trp) => { const [d, t] = await Promise.all([main, trp]); d.tr = t; return d; };
   const LOAD = {
     ob: (sb, days) => withTr(rpc(sb, "hq_ob", { p_days: days }), tr(sb, "hq_ob_traffic", days)),
-    vd: async (sb, days) => { const [s, o] = await Promise.all([rpc(sb, "vd_stats", { p_days: days }), rpc(sb, "hq_vd")]); return { s, o }; },
+    vd: async (sb, days) => {
+      const [s, o, c] = await Promise.all([rpc(sb, "vd_stats", { p_days: days }), rpc(sb, "hq_vd"),
+        sb.rpc("hq_vd_codes").then(({ data, error }) => (error ? null : data), () => null)]);
+      return { s, o, c };
+    },
     ofr: (sb, days) => withTr(rpc(sb, "hq_ofr"), tr(sb, "hq_traffic", days)),
     kl: (sb, days) => withTr(rpc(sb, "hq_kl", { p_days: days }), tr(sb, "hq_traffic", days)),
   };
@@ -121,6 +125,7 @@
   const offBox = (title) => box(title, `<p class="empty">${OFF}</p>`, "offbox");
   function layout(x) {
     return `<div class="kpis">${x.kpis.join("")}</div>
+      ${x.top || ""}
       ${x.highlights ? box(x.highlightsTitle || "This site", x.highlights) : ""}
       ${x.chart ? box(x.chartTitle, x.chart) : offBox("Visitors per day")}
       ${x.funnel ? box(x.funnel.title, bars(x.funnel.list, null, "funnel") + (x.funnel.note ? `<p class="note">${x.funnel.note}</p>` : "")) : offBox("Funnel")}
@@ -195,6 +200,124 @@
     });
   };
 
+  // ---------- Vault Decks codes (11/14): give a person a friend code, make promo codes, hand out free decks ----------
+  const SITE = "https://vaultdeckstcg.com";
+  let lastMade = null;      // the code just made (stays on screen through auto refresh)
+  let codeMode = "ref";
+  const offTxt = (c) => (c.cents_off ? money(c.cents_off) + " off" : c.pct_off + "% off");
+  const shareMsg = (c) => c.kind === "referral"
+    ? `Your Vault Decks code is ${c.code}. Friends get ${offTxt(c)} their Vault Deck with it, and every 5 orders with your code = a free Vault Deck for you.\nShare this link: ${SITE}/preorder.html?code=${c.code}\nCheck your progress: ${SITE}/rewards.html?code=${c.code}`
+    : c.kind === "reward"
+    ? `You earned a free Vault Deck! Your code is ${c.code} (${money(c.cents_off)} off, one use). Build yours here: ${SITE}/preorder.html?code=${c.code}\nYou only pay shipping, tax and any extras you add.`
+    : `Use code ${c.code} for ${offTxt(c)} your Vault Deck: ${SITE}/preorder.html?code=${c.code}`;
+  function codesBox(cd) {
+    if (!cd) return box("Codes & rewards", '<p class="note warn">Codes aren\'t switched on in the database yet.</p>');
+    const goal = (cd.cfg && cd.cfg.goal) || 5, ref$ = ((cd.cfg && cd.cfg.ref_cents) || 2500) / 100;
+    const codes = cd.codes || [];
+    const ready = codes.filter((c) => c.kind === "referral" && c.stats && c.stats.ready > 0);
+    const made = lastMade ? `<div class="made"><div class="m">${lastMade.kind === "reward" ? "Free-deck code for " + esc(lastMade.owner_name || "") : lastMade.kind === "referral" ? "Code for " + esc(lastMade.owner_name || "") : "Promo code"} · ${esc(offTxt(lastMade))}</div>
+        <div class="big">${esc(lastMade.code)}</div><button data-share="${esc(lastMade.code)}">Send it to them</button><button class="ghost" data-copy="${esc(lastMade.code)}">Copy message</button></div>` : "";
+    const item = (c) => {
+      const st = c.stats || {};
+      const dead = !c.active || (c.expires_at && new Date(c.expires_at) < new Date()) || (c.max_uses && st.uses >= c.max_uses);
+      let line2 = "", chips = "";
+      if (c.kind === "referral") {
+        line2 = esc(c.owner_name || "") + (c.owner_email ? " · " + esc(c.owner_email) : "");
+        chips = `<span class="chip acc">${st.ready > 0 ? goal : st.toward_next || 0}/${goal} toward free deck</span><span class="chip dim">${num(st.credits)} credits · ${num(st.rewards_given)} free given</span>`
+          + (st.ready > 0 ? `<button class="mini warnb" data-reward="${esc(c.code)}">Free deck ready · make code</button>` : "");
+      } else if (c.kind === "reward") {
+        line2 = "Free Vault Deck for " + esc(c.owner_name || "") + " (from " + esc(c.parent_code) + ")";
+        chips = st.uses ? '<span class="chip good">Used</span>' : '<span class="chip warn">Not used yet</span>';
+      } else {
+        line2 = (c.max_uses ? num(st.uses) + " of " + num(c.max_uses) + " used" : num(st.uses) + " used") + (c.expires_at ? " · ends " + new Date(new Date(c.expires_at) - 1).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
+      }
+      return `<div class="item${dead ? " off" : ""}"><div class="t">${esc(c.code)} · ${esc(offTxt(c))}${dead ? ' <span class="chip dim">off</span>' : ""}</div>
+        <div class="m">${line2}${st.discount_cents ? " · " + money(st.discount_cents) + " given in discounts" : ""}</div>
+        <div>${chips}<button class="mini ghost" data-copy="${esc(c.code)}">Copy message</button>${c.kind !== "reward" ? `<button class="mini ghost" data-active="${esc(c.code)}" data-on="${c.active ? 0 : 1}">${c.active ? "Turn off" : "Turn on"}</button>` : ""}</div></div>`;
+    };
+    const refs = codes.filter((c) => c.kind === "referral"), promos = codes.filter((c) => c.kind === "promo"), rewards = codes.filter((c) => c.kind === "reward");
+    const recent = (cd.recent || []).slice(0, 8).map((u) => `<div class="item"><div class="m"><b>${esc(u.code)}</b> · ${esc(u.order_no || "")} · −${money(u.discount_cents)} · ${esc(u.buyer_email || "")}${u.credited ? ' · <span class="chip good">+1 credit</span>' : ""} · ${ago(u.created_at)}</div></div>`).join("");
+    return box("Codes & rewards", `
+      ${ready.length ? `<p class="note warn"><b>${ready.length} free Vault Deck${ready.length > 1 ? "s" : ""} earned.</b> Tap "Free deck ready" below to make their code.</p>` : ""}
+      ${made}
+      <div class="seg"><button data-mode="ref" class="${codeMode === "ref" ? "on" : ""}">Give someone a code</button><button data-mode="promo" class="${codeMode === "promo" ? "on" : ""}">Make a promo code</button></div>
+      <form class="cform" id="cfRef" ${codeMode === "ref" ? "" : "hidden"}>
+        <input id="crName" placeholder="Their name or @handle" autocomplete="off" required>
+        <input id="crEmail" type="email" placeholder="Their email (optional)" autocomplete="off" inputmode="email">
+        <div class="two"><label>Friends get $<input id="crOff" type="number" min="1" max="999" value="${ref$}" inputmode="numeric"> off</label>
+          <input id="crCode" placeholder="Code (optional)" autocomplete="off" autocapitalize="characters"></div>
+        <button>Make their code</button>
+        <p class="note">Every paid order with their code = 1 credit. ${goal} credits = a free Vault Deck. Add their email so their own orders don't count.</p>
+      </form>
+      <form class="cform" id="cfPromo" ${codeMode === "promo" ? "" : "hidden"}>
+        <input id="cpCode" placeholder="Code like HOLIDAY20 (or blank)" autocomplete="off" autocapitalize="characters">
+        <div class="two"><input id="cpAmt" type="number" min="1" max="999" placeholder="Amount" inputmode="numeric" required>
+          <select id="cpType"><option value="usd">$ off</option><option value="pct">% off</option></select></div>
+        <div class="two"><input id="cpMax" type="number" min="1" placeholder="Max uses" inputmode="numeric">
+          <label class="dt">Ends <input id="cpEnd" type="date"></label></div>
+        <button>Make promo code</button>
+      </form>
+      <p class="note warn" id="cErr"></p>
+      ${refs.length ? `<h4>Friend codes · ${refs.length}</h4>` + refs.map(item).join("") : ""}
+      ${promos.length ? `<h4>Promo codes · ${promos.length}</h4>` + promos.map(item).join("") : ""}
+      ${rewards.length ? `<h4>Free-deck codes · ${rewards.length}</h4>` + rewards.map(item).join("") : ""}
+      ${recent ? `<h4>Last orders with a code</h4>` + recent : ""}
+      ${!codes.length ? '<p class="empty">No codes yet. Make the first one above.</p>' : ""}`, "codes");
+  }
+  function codeBusy() {
+    const a = document.activeElement;
+    if (a && a.closest && a.closest(".cform")) return true;
+    return [...document.querySelectorAll(".cform input:not([type=number]):not([type=date])")].some((i) => i.value.trim());
+  }
+  function bindCodes(sb, cd) {
+    const err = (m) => { const e = $("cErr"); if (e) e.textContent = m || ""; };
+    const byCode = (k) => ((cd && cd.codes) || []).find((c) => c.code === k) || (lastMade && lastMade.code === k ? lastMade : null);
+    const refresh = () => { delete cache.vd; show(true); };
+    app.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => {
+      codeMode = b.dataset.mode; app.querySelectorAll("[data-mode]").forEach((x) => x.classList.toggle("on", x === b));
+      $("cfRef").hidden = codeMode !== "ref"; $("cfPromo").hidden = codeMode !== "promo"; err(""); }));
+    const save = async (args, btn) => {
+      btn.disabled = true; err("");
+      const { data, error } = await sb.rpc("hq_vd_code_save", args);
+      btn.disabled = false;
+      if (error) return err(error.message);
+      lastMade = { code: data.code, kind: args.p_kind, owner_name: args.p_owner_name, cents_off: args.p_cents_off, pct_off: args.p_pct_off };
+      app.querySelectorAll(".cform input").forEach((i) => { if (i.id !== "crOff") i.value = ""; });
+      refresh();
+    };
+    const fr = $("cfRef"), fp = $("cfPromo");
+    if (fr) fr.onsubmit = (e) => { e.preventDefault();
+      const off = Math.round(+$("crOff").value * 100);
+      if (!(off >= 100)) return err("Set how many dollars off friends get.");
+      save({ p_kind: "referral", p_code: $("crCode").value.trim() || null, p_owner_name: $("crName").value.trim(), p_owner_email: $("crEmail").value.trim() || null, p_cents_off: off, p_pct_off: null }, fr.querySelector("button")); };
+    if (fp) fp.onsubmit = (e) => { e.preventDefault();
+      const amt = +$("cpAmt").value, pct = $("cpType").value === "pct";
+      if (!(amt > 0) || (pct && amt > 100)) return err(pct ? "Percent off is 1 to 100." : "Set how many dollars off.");
+      save({ p_kind: "promo", p_code: $("cpCode").value.trim() || null, p_cents_off: pct ? null : Math.round(amt * 100), p_pct_off: pct ? Math.round(amt) : null,
+        p_max_uses: +$("cpMax").value > 0 ? Math.round(+$("cpMax").value) : null, p_expires: $("cpEnd").value || null }, fp.querySelector("button")); };
+    const copy = (txt, btn) => {
+      const done = () => { const o = btn.textContent; btn.textContent = "Copied!"; setTimeout(() => (btn.textContent = o), 1500); };
+      if (navigator.clipboard) navigator.clipboard.writeText(txt).then(done, () => prompt("Copy this:", txt)); else prompt("Copy this:", txt);
+    };
+    app.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => { const c = byCode(b.dataset.copy); if (c) copy(shareMsg(c), b); }));
+    app.querySelectorAll("[data-share]").forEach((b) => (b.onclick = () => { const c = byCode(b.dataset.share); if (!c) return;
+      if (navigator.share) navigator.share({ text: shareMsg(c) }).catch(() => {}); else copy(shareMsg(c), b); }));
+    app.querySelectorAll("[data-active]").forEach((b) => (b.onclick = async () => {
+      if (b.dataset.on === "0" && !confirm("Turn off " + b.dataset.active + "? Nobody can use it until you turn it back on.")) return;
+      b.disabled = true;
+      const { error } = await sb.rpc("hq_vd_code_active", { p_code: b.dataset.active, p_active: b.dataset.on === "1" });
+      if (error) { b.disabled = false; return err(error.message); }
+      refresh(); }));
+    app.querySelectorAll("[data-reward]").forEach((b) => (b.onclick = async () => {
+      const ref = byCode(b.dataset.reward);
+      if (!confirm("Make a one-time free Vault Deck code for " + ((ref && ref.owner_name) || b.dataset.reward) + "? This uses " + ((cd.cfg && cd.cfg.goal) || 5) + " of their credits.")) return;
+      b.disabled = true;
+      const { data, error } = await sb.rpc("hq_vd_code_reward", { p_code: b.dataset.reward });
+      if (error) { b.disabled = false; return err(error.message); }
+      lastMade = { code: data.code, kind: "reward", owner_name: ref && ref.owner_name, cents_off: data.cents_off };
+      window.scrollTo(0, 0); refresh(); }));
+  }
+
   R.vd = function (d) {
     const s = d.s || {}, o = d.o || {}, t = o.totals || {}, f = s.funnel || {}, em = o.emails || {}, wl = o.waitlist || {};
     const PAGES = { "/preorder.html": "Vault Deck builder", "/": "Home", "/mini.html": "Mini (coming soon)", "/wall.html": "LED Wall (coming soon)", "/terms.html": "Terms", "/privacy.html": "Privacy" };
@@ -210,8 +333,10 @@
     };
     const orders = o.orders || [];
     const failed = (em.failed || 0) + (em.error || 0);
-    const need = (t.need_specs || 0) + failed;
+    const rewardsReady = ((d.c && d.c.codes) || []).filter((c) => c.kind === "referral" && c.stats && c.stats.ready > 0).length;
+    const need = (t.need_specs || 0) + failed + rewardsReady;
     return layout({
+      top: codesBox(d.c),
       kpis: [
         kpi("On the site now", num(s.live), "visitors · last 5 min", "live"),
         kpi("Visitors today", num(s.today)),
@@ -220,7 +345,7 @@
         kpi("Sales today", money(t.cents_today), num(t.today) + " orders", "hot"),
         kpi("Revenue · all time", money(t.cents), num(t.paid) + " orders · " + num(f.paid) + " in " + s.days + "d"),
         kpi("Signups", num(wl.total), "waitlist" + (Object.keys(wl.by_product || {}).length ? " · " + Object.entries(wl.by_product).map(([k, n]) => esc(k) + " " + n).join(" · ") : "")),
-        attn(need, `${num(t.need_specs || 0)} custom waiting on details · ${num(failed)} emails failed`),
+        attn(need, `${num(t.need_specs || 0)} custom waiting on details · ${num(failed)} emails failed${rewardsReady ? " · " + rewardsReady + " free deck" + (rewardsReady > 1 ? "s" : "") + " to give" : ""}`),
       ],
       highlightsTitle: "Build queue and emails",
       highlights: qrow("In line to build", t.queued) + qrow("Shipped", t.shipped) + qrow("Custom waiting on details", t.need_specs, 1)
@@ -410,6 +535,7 @@
   function paint(t, data, session) {
     app.innerHTML = R[t.id](data) + `<div class="foot"><span>${esc(session ? session.user.email : "")} · ${esc(t.host)}</span><button class="ghost" id="so">Sign out</button></div>`;
     $("so").onclick = () => signOut(t);
+    if (t.id === "vd" && session && session.user.email !== "preview") bindCodes(client(t.proj), data.c);
   }
 
   async function signOut(t) {
@@ -477,7 +603,7 @@
     TABS.forEach((t) => { if (!t.noRange) delete cache[t.id]; });
     show();
   };
-  setInterval(() => { if (document.visibilityState === "visible" && !document.getElementById("lf")) show(true); }, 30000);
+  setInterval(() => { if (document.visibilityState === "visible" && !document.getElementById("lf") && !codeBusy()) show(true); }, 30000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && !document.getElementById("lf")) {
       const last = stamps[active];

@@ -79,3 +79,22 @@ main{padding:12px max(12px,env(safe-area-inset-right)) calc(40px + env(safe-area
 .foot{display:flex;justify-content:space-between;align-items:center;margin-top:18px;font-size:12px;color:var(--dim)}
 .foot button{font-size:12px;padding:6px 10px}
 .loading{color:var(--dim);padding:30px 0;text-align:center}
+/* VD codes (11/14) */
+.box.codes h4{margin:16px 0 4px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:4px 0 10px}
+.seg button{background:var(--panel2);color:var(--muted);border:1px solid var(--line);font-size:13px;padding:10px 6px}
+.seg button.on{background:var(--acc);color:#0b0b0d;border-color:var(--acc)}
+.cform{display:grid;gap:8px}
+.cform input,.cform select{width:100%;min-width:0}
+.cform .two{display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center}
+.cform label{display:flex;align-items:center;gap:6px;font-size:14px;color:var(--muted)}
+.cform label input{flex:1}
+.cform button{padding:12px}
+.made{background:color-mix(in srgb,var(--acc) 12%,transparent);border:1px solid var(--acc);border-radius:12px;padding:12px;margin-bottom:12px}
+.made .m{font-size:13px;color:var(--muted)}
+.made .big{font-size:30px;font-weight:800;letter-spacing:.04em;margin:4px 0 10px;user-select:all}
+.made button{margin-right:6px}
+button.mini{font-size:11.5px;padding:4px 9px;border-radius:20px;margin:2px 4px 2px 0}
+button.warnb{background:var(--warn);color:#0b0b0d}
+.item.off{opacity:.5}
+.cform[hidden]{display:none}
