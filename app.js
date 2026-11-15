@@ -100,16 +100,18 @@
   // yet (or fails), the tab still draws and those tiles stay "not tracked yet".
   const tr = (sb, fn, days) => sb.rpc(fn, { p_days: days }).then(({ data, error }) => (error ? null : data), () => null);
   const withTr = async (main, trp) => { const [d, t] = await Promise.all([main, trp]); d.tr = t; return d; };
+  // "Track everything" (11/14): clicks, scroll, sections, form boxes, errors, time on page (hq_*activity). Optional too.
+  const withAct = async (main, ap) => { const [d, a] = await Promise.all([main, ap]); d.act = a; return d; };
   const LOAD = {
-    ob: (sb, days) => withTr(rpc(sb, "hq_ob", { p_days: days }), tr(sb, "hq_ob_traffic", days)),
+    ob: (sb, days) => withAct(withTr(rpc(sb, "hq_ob", { p_days: days }), tr(sb, "hq_ob_traffic", days)), tr(sb, "hq_ob_activity", days)),
     vd: async (sb, days) => {
       const [s, o, c] = await Promise.all([rpc(sb, "vd_stats", { p_days: days }), rpc(sb, "hq_vd"),
         sb.rpc("hq_vd_codes").then(({ data, error }) => (error ? null : data), () => null)]);
       const a = await sb.rpc("hq_vd_activity", { p_days: days }).then(({ data, error }) => (error ? null : data), () => null);
       return { s, o, c, a };
     },
-    ofr: (sb, days) => withTr(rpc(sb, "hq_ofr"), tr(sb, "hq_traffic", days)),
-    kl: (sb, days) => withTr(rpc(sb, "hq_kl", { p_days: days }), tr(sb, "hq_traffic", days)),
+    ofr: (sb, days) => withAct(withTr(rpc(sb, "hq_ofr"), tr(sb, "hq_traffic", days)), tr(sb, "hq_activity", days)),
+    kl: (sb, days) => withAct(withTr(rpc(sb, "hq_kl", { p_days: days }), tr(sb, "hq_traffic", days)), tr(sb, "hq_activity", days)),
   };
   const liveOf = {
     ob: (d) => d && (d.tr && d.tr.tracking_since ? d.tr.live : d.live && d.live.views && d.live.views.m5),
@@ -154,6 +156,26 @@
 
   const R = {};
 
+  // What people do on OB / OFR / KL (same keys as VD's activity, without VD's builder parts).
+  function actBox(a) {
+    if (!a) return "";
+    if (!a.tracking_since) return box("What people do on the site", '<p class="empty">Click tracking is on. Nothing recorded yet.</p>');
+    const tm = a.time || {};
+    const ppl = (l) => (l || []).map((x) => ({ k: x.k, n: x.p != null ? x.p : x.n }));
+    return box("Top clicks · people · since " + when(a.tracking_since), bars(ppl(a.clicks)))
+      + `<div class="grid">`
+      + box("Time on site", bars([{ k: "Under 30 sec", n: tm.u30 || 0 }, { k: "30 sec - 3 min", n: tm.m1_3 || 0 }, { k: "3 min +", n: tm.m3 || 0 }])
+          + (tm.median != null ? `<p class="note">Half of visits are under ${Math.round(tm.median)} sec.</p>` : ""))
+      + box("Sections people saw", bars(ppl(a.sections)))
+      + box("Scroll depth", bars((a.scroll || []).map((x) => ({ k: "Scrolled " + x.k + "% of a page", n: x.p }))))
+      + box("Form boxes touched", bars(ppl(a.fields)))
+      + box("Menu picks", bars(a.picks))
+      + box("Pages people left from", bars(a.exits))
+      + box("Links out", bars(a.out))
+      + `</div>`
+      + ((a.errors || []).length ? box("Site errors visitors hit", bars(a.errors)) : "");
+  }
+
   R.ob = function (d) {
     const L = d.live || {}, v = L.views || {}, s = L.sales || {}, u = L.signups || {}, g = d.range || {}, ser = L.series || {};
     const ap = d.approvals || {}, b = L.bounty || {};
@@ -195,7 +217,7 @@
           ${box("Hire the Lab leads", (d.leads || []).length ? d.leads.map((x) =>
             `<div class="item"><div class="t">${esc(x.name || "")} · ${esc(x.service || "")}</div><div class="m">${esc(x.email || "")} · ${ago(x.at)}</div></div>`).join("") : '<p class="empty">No leads yet.</p>')}
           ${box("More", qrow("Accounts", u.total) + qrow("Gamertags", u.gamertags) + qrow("Bounty entries", b.entries) + qrow("Scores today", L.plays && L.plays.scores_today) + qrow("Linked devices", d.devices) + qrow("Approvals approved / building", (ap.approved || 0) + (ap.building || 0)))}
-        </div>`,
+        </div>` + actBox(d.act),
       footnote: T ? "Admin and owner pages aren't counted. Countries and languages start from when visitor tracking went on."
         : "Where they came from and Devices are today only. Admin visits aren't counted.",
     });
@@ -432,7 +454,7 @@
         refs: T.refs, pages: T.pages, countries: T.countries, devices: T.devices, langs: T.langs } : {}),
       more: box("Collectors and marketplace", qrow("Collector accounts", c.accounts) + qrow("Signups today", c.signups_today) + qrow("Cards claimed", c.claimed_cards)
         + qrow("Failed card claims · 24h", c.failed_claims_24h, 1) + qrow("Waitlist emailed", w.notified) + qrow("Refunds", s.refunded, 1)
-        + qrow("Active listings", m.listings) + qrow("Pending offers", m.offers) + (orders ? `<div style="margin-top:6px">${orders}</div>` : "")),
+        + qrow("Active listings", m.listings) + qrow("Pending offers", m.offers) + (orders ? `<div style="margin-top:6px">${orders}</div>` : "")) + actBox(d.act),
       footnote: T ? 'Tip: put <b>?ref=whatnot</b> or <b>?ref=tiktok</b> on links you post and they show up by name under "Where they came from".'
         : "Film Relics' visitor counter is ready and switches on with the site's next update.",
     });
@@ -478,7 +500,7 @@
           ${box("Engagement", qrow("Saves", s.saves_total) + qrow("Link clicks out", s.link_clicks) + qrow("Fans who saved someone", s.fans_engaged)
             + qrow("Tag follows", s.tag_follows) + qrow("Swipes · 7d", s.swipes_7d) + qrow("Referrals", s.referrals_total)
             + qrow("Signups · 7d (prev 7d)", s.signups_7d) + qrow("Deleted accounts · 7d", s.deleted_7d))}
-        </div>`,
+        </div>` + actBox(d.act),
     });
   };
 
