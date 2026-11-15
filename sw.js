@@ -1,5 +1,5 @@
 // HQ service worker: network-first for the app shell only. Never caches Supabase or any data request.
-const SHELL = "hq-shell-v5";
+const SHELL = "hq-shell-v6";
 const FILES = ["./", "index.html", "app.css", "app.js", "manifest.webmanifest", "vendor/supabase-js-2.119.0.umd.js", "icons/icon-192.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(SHELL).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", (e) => {

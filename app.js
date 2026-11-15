@@ -105,7 +105,8 @@
     vd: async (sb, days) => {
       const [s, o, c] = await Promise.all([rpc(sb, "vd_stats", { p_days: days }), rpc(sb, "hq_vd"),
         sb.rpc("hq_vd_codes").then(({ data, error }) => (error ? null : data), () => null)]);
-      return { s, o, c };
+      const a = await sb.rpc("hq_vd_activity", { p_days: days }).then(({ data, error }) => (error ? null : data), () => null);
+      return { s, o, c, a };
     },
     ofr: (sb, days) => withTr(rpc(sb, "hq_ofr"), tr(sb, "hq_traffic", days)),
     kl: (sb, days) => withTr(rpc(sb, "hq_kl", { p_days: days }), tr(sb, "hq_traffic", days)),
@@ -210,6 +211,41 @@
     : c.kind === "reward"
     ? `You earned a free Vault Deck! Your code is ${c.code} (${money(c.cents_off)} off, one use). Build yours here: ${SITE}/preorder.html?code=${c.code}\nYou only pay shipping, tax and any extras you add.`
     : `Use code ${c.code} for ${offTxt(c)} your Vault Deck: ${SITE}/preorder.html?code=${c.code}`;
+  // ---------- VD: what people build + do (vd_builds + site_actions, tracked from 11/14) ----------
+  const STEPNAME = ["Started a build", "Picked a theme", "Opened the order form", "Filled in the address", "Got a shipping price", "Went to Stripe checkout"];
+  const FIELD = { name: "Name", email: "Email", aName: "Name on package", aLine1: "Street", aLine2: "Apt / unit", aCity: "City", aState: "State", aZip: "ZIP", aCountry: "Country", notes: "Custom cover notes", code: "Code box" };
+  function activityBox(a) {
+    if (!a) return box("What people build", '<p class="empty">Builds tracking not loaded.</p>');
+    const steps = (a.steps || []).map((x) => ({ k: STEPNAME[x.n] || "Step " + x.n, n: x.c }));
+    const builds = (a.builds || []).slice(0, 25).map((b) => {
+      const stop = b.step_n < 5 ? "got as far as: " + esc(STEPNAME[b.step_n] || b.step) : "went to checkout";
+      return `<div class="item"><div class="t">${esc(b.theme || "No theme yet")} · ${b.book === "slab" ? "Slab Book" : "Card Book"}${b.tier === "full" ? " · Fully Custom" : ""} · <b>$${num(b.grand)}</b></div>
+        <div class="m">${num(b.pages)} pages${b.slabs ? " · " + b.slabs + " slab" : ""}${b.pt100 ? " · " + b.pt100 + " x100pt" : ""}${b.colors ? " · " + b.colors + " color upgrades" : ""}${b.custom ? " · custom cover" : ""}${b.ship != null ? " · ship $" + b.ship : ""}</div>
+        <div class="m">${esc(COUNTRY(b.country))} · ${esc(b.device || "")}${b.secs ? " · " + Math.round(b.secs / 6) / 10 + " min" : ""} · ${ago(b.at)}</div>
+        <div><span class="chip ${b.step_n >= 4 ? "good" : b.step_n >= 2 ? "warn" : "dim"}">${stop}</span>${b.last_field ? `<span class="chip dim">last box: ${esc(FIELD[b.last_field] || b.last_field)}</span>` : ""}</div></div>`;
+    }).join("");
+    const tm = a.time || {};
+    const scroll = (a.scroll || []).map((x) => ({ k: "Scrolled " + x.k + "% of the page", n: x.p }));
+    const ppl = (l, f) => (l || []).map((x) => ({ k: f ? f(x.k) : x.k, n: x.p != null ? x.p : x.n }));
+    return box("How far builders get · since 11/14", bars(steps, null, "funnel"))
+      + box("Recent builds", builds || '<p class="empty">No builds yet.</p>')
+      + `<div class="grid">`
+      + box("Themes picked", bars(a.themes))
+      + box("Book · tier", bars(a.books, (k) => String(k).replace("slab", "Slab Book").replace("card", "Card Book").replace("std", "standard").replace("full", "Fully Custom")))
+      + box("Last box before leaving the form", bars((a.stopped_at || []).map((x) => ({ k: FIELD[x.k] || x.k, n: x.n }))))
+      + box("Time on site", bars([{ k: "Under 30 sec", n: tm.u30 || 0 }, { k: "30 sec - 3 min", n: tm.m1_3 || 0 }, { k: "3 min +", n: tm.m3 || 0 }])
+          + (tm.median != null ? `<p class="note">Half of visits are under ${Math.round(tm.median)} sec.</p>` : ""))
+      + `</div>`
+      + box("Top clicks (people)", bars(ppl(a.clicks)))
+      + `<div class="grid">`
+      + box("Sections people saw", bars(ppl(a.sections)))
+      + box("Scroll depth · order page", bars(scroll))
+      + box("Form boxes touched", bars(ppl(a.fields, (k) => FIELD[k] || k)))
+      + box("Links out", bars(a.out))
+      + `</div>`
+      + ((a.errors || []).length ? box("Site errors buyers hit", bars(a.errors)) : "");
+  }
+
   function codesBox(cd) {
     if (!cd) return box("Codes & rewards", '<p class="note warn">Codes aren\'t switched on in the database yet.</p>');
     const goal = (cd.cfg && cd.cfg.goal) || 5, ref$ = ((cd.cfg && cd.cfg.ref_cents) || 2500) / 100;
@@ -361,6 +397,7 @@
       recentTitle: "Recent orders",
       recent: orders.length ? orders.slice(0, 20).map(order).join("") : '<p class="empty">No orders yet.</p>',
       refs: s.refs, pages: s.pages, pageLabel: (k) => PAGES[k] || k, countries: s.countries, devices: s.devices, langs: s.langs,
+      more: activityBox(d.a),
       footnote: 'Tip: put <b>?ref=tiktok</b> or <b>?ref=whatnot</b> on links you post and they show up by name under "Where they came from".',
     });
   };
