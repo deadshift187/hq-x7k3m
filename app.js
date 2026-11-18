@@ -18,6 +18,8 @@
     { id: "vd",  name: "Vault Decks",          host: "vaultdeckstcg.com",      proj: "outpost", fn: "01_outpost_hq_ob_vd.sql" },
     { id: "ofr", name: "Official Film Relics", host: "officialfilmrelics.com", proj: "ofr",     fn: "02_ofr_hq.sql" },
     { id: "kl",  name: "Kinky Linxxx",         host: "kinkylinxxx.com",        proj: "kl",      fn: "03_kl_hq.sql" },
+    // Dev board (11/17): test links, local dev servers and builds that any Claude chat (laptop/PC) posts. Lives on Outpost; never KL.
+    { id: "dev", name: "Dev & testing",        host: "laptop + PC chats",      proj: "outpost", fn: "12_dev_board.sql", noRange: true },
   ];
 
   // ---------- small helpers ----------
@@ -112,12 +114,14 @@
     },
     ofr: (sb, days) => withAct(withTr(rpc(sb, "hq_ofr"), tr(sb, "hq_traffic", days)), tr(sb, "hq_activity", days)),
     kl: (sb, days) => withAct(withTr(rpc(sb, "hq_kl", { p_days: days }), tr(sb, "hq_traffic", days)), tr(sb, "hq_activity", days)),
+    dev: async (sb) => ({ list: (await rpc(sb, "hq_dev")) || [] }),
   };
   const liveOf = {
     ob: (d) => d && (d.tr && d.tr.tracking_since ? d.tr.live : d.live && d.live.views && d.live.views.m5),
     vd: (d) => d && d.s && d.s.live,
     ofr: (d) => d && ((d.tr && d.tr.live) || d.checkouts_open),
     kl: (d) => d && d.traffic && d.traffic.live,
+    dev: (d) => d && d.list && d.list.some((x) => Date.now() - new Date(x.at) < 864e5),   // dot = something new today
   };
 
   // ---------- renderers ----------
@@ -504,6 +508,52 @@
     });
   };
 
+  // ---------- Dev & testing board ----------
+  // Where a link lives decides how the phone reaches it: 100.x = laptop/PC over Tailscale, 192.168.x = home Wi-Fi only.
+  function reach(u) {
+    if (!u) return "";
+    if (/^https?:\/\/100\.\d+\.\d+\.\d+|\.ts\.net\b/.test(u)) return '<span class="chip acc">Tailscale</span>';
+    if (/^https?:\/\/(192\.168\.|10\.)/.test(u)) return '<span class="chip warn">home Wi-Fi only</span>';
+    if (/^https?:\/\/(localhost|127\.)/.test(u)) return '<span class="chip dim">this computer only</span>';
+    return '<span class="chip good">online</span>';
+  }
+  R.dev = function (d) {
+    const list = d.list || [];
+    const local = list.some((x) => /^https?:\/\/(100\.|192\.168\.)/.test(x.url || ""));
+    const items = list.map((x) => `<div class="item dev">
+        <div class="t">${x.pinned ? "📌 " : ""}${esc(x.title)}</div>
+        ${x.url ? `<a class="open" href="${esc(x.url)}" target="_blank" rel="noopener">Open ${esc(x.url.replace(/^https?:\/\//, "").slice(0, 60))}</a>` : ""}
+        ${x.note ? `<div class="m">${esc(x.note)}</div>` : ""}
+        <div>${reach(x.url)}<span class="chip dim">${esc(x.source || "")} · ${ago(x.at)}</span></div>
+        <div><button class="mini ghost" data-dev="${x.id}" data-a="${x.pinned ? "unpin" : "pin"}">${x.pinned ? "Unpin" : "Pin"}</button><button class="mini ghost" data-dev="${x.id}" data-a="done">Done · hide</button></div>
+      </div>`).join("");
+    return box("Things to test", items || '<p class="empty">Nothing posted yet. Any chat on the laptop or PC can send links here.</p>')
+      + (local ? box("Opening laptop / PC links on your phone", `<p class="note"><b>Anywhere:</b> install the Tailscale app on your phone and sign in as deadshift187 (same as the laptop). Links marked <span class="chip acc">Tailscale</span> then open from anywhere, as long as that computer is on.</p>
+          <p class="note"><b>At home:</b> links marked <span class="chip warn">home Wi-Fi only</span> work when the phone is on the house Wi-Fi.</p>
+          <p class="note">Nothing here is public; these addresses only work on your own devices.</p>`) : "")
+      + box("Add a link or note", `<form class="cform" id="devf">
+          <input id="dvT" placeholder="Title (e.g. GridFit build 2)" maxlength="120" required>
+          <input id="dvU" placeholder="Link (optional)" inputmode="url" autocapitalize="off" maxlength="500">
+          <input id="dvN" placeholder="Note (optional)" maxlength="1000">
+          <button>Add</button><p class="note warn" id="dvE"></p></form>`);
+  };
+  function bindDev(sb) {
+    const refresh = () => { delete cache.dev; show(true); };
+    app.querySelectorAll("[data-dev]").forEach((b) => (b.onclick = async () => {
+      b.disabled = true;
+      const { error } = await sb.rpc("hq_dev_set", { p_id: +b.dataset.dev, p_action: b.dataset.a });
+      if (error) { b.disabled = false; return alert(error.message); }
+      refresh();
+    }));
+    const f = $("devf");
+    if (f) f.onsubmit = async (e) => {
+      e.preventDefault();
+      const { error } = await sb.rpc("hq_dev_add", { p_title: $("dvT").value.trim(), p_url: $("dvU").value.trim(), p_note: $("dvN").value.trim() });
+      if (error) { $("dvE").textContent = error.message; return; }
+      f.reset(); refresh();
+    };
+  }
+
   // ---------- state + views ----------
   let active = store.get("tab", "ob");
   if (!TABS.some((t) => t.id === active)) active = "ob";
@@ -595,6 +645,7 @@
     app.innerHTML = R[t.id](data) + `<div class="foot"><span>${esc(session ? session.user.email : "")} · ${esc(t.host)}</span><button class="ghost" id="so">Sign out</button></div>`;
     $("so").onclick = () => signOut(t);
     if (t.id === "vd" && session && session.user.email !== "preview") bindCodes(client(t.proj), data.c);
+    if (t.id === "dev" && session && session.user.email !== "preview") bindDev(client(t.proj));
   }
 
   async function signOut(t) {
