@@ -134,3 +134,5 @@ details.more[open]>summary::after{content:"－"}
 .item.dev .acts{display:flex;gap:6px;margin-top:4px}
 .item.dev .acts button{margin:0}
 button.wide{width:100%;margin-top:8px}
+.pinapp{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;margin:0 0 6px;background:#1a1408;border:1px solid #c9a227;border-radius:10px;color:#f3d46b;font-size:14px}
+.pinapp a{flex:1;text-align:center;padding:9px 10px;border-radius:8px;background:#c9a227;color:#111;font-weight:700;text-decoration:none;min-width:110px}
