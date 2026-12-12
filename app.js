@@ -14,6 +14,7 @@
   };
 
   const TABS = [
+    { id: "home", name: "Today · all sites", host: "OB · VD · OFR", proj: null, noRange: true, label: "HOME" },
     { id: "ob",  name: "Outpost Boyz",         host: "outpostboyz.com",        proj: "outpost", fn: "01_outpost_hq_ob_vd.sql" },
     { id: "vd",  name: "Vault Decks",          host: "vaultdeckstcg.com",      proj: "outpost", fn: "01_outpost_hq_ob_vd.sql" },
     { id: "ofr", name: "Official Film Relics", host: "officialfilmrelics.com", proj: "ofr",     fn: "02_ofr_hq.sql" },
@@ -107,16 +108,16 @@
   const LOAD = {
     ob: (sb, days) => withAct(withTr(rpc(sb, "hq_ob", { p_days: days }), tr(sb, "hq_ob_traffic", days)), tr(sb, "hq_ob_activity", days)),
     vd: async (sb, days) => {
-      const [s, o, c] = await Promise.all([rpc(sb, "vd_stats", { p_days: days }), rpc(sb, "hq_vd"),
-        sb.rpc("hq_vd_codes").then(({ data, error }) => (error ? null : data), () => null)]);
-      const a = await sb.rpc("hq_vd_activity", { p_days: days }).then(({ data, error }) => (error ? null : data), () => null);
-      return { s, o, c, a };
+      const [s, o, a] = await Promise.all([rpc(sb, "vd_stats", { p_days: days }), rpc(sb, "hq_vd"),
+        sb.rpc("hq_vd_activity", { p_days: days }).then(({ data, error }) => (error ? null : data), () => null)]);
+      return { s, o, a };
     },
     ofr: (sb, days) => withAct(withTr(rpc(sb, "hq_ofr"), tr(sb, "hq_traffic", days)), tr(sb, "hq_activity", days)),
     kl: (sb, days) => withAct(withTr(rpc(sb, "hq_kl", { p_days: days }), tr(sb, "hq_traffic", days)), tr(sb, "hq_activity", days)),
     dev: async (sb) => ({ list: (await rpc(sb, "hq_dev")) || [] }),
   };
   const liveOf = {
+    home: () => false,
     ob: (d) => d && (d.tr && d.tr.tracking_since ? d.tr.live : d.live && d.live.views && d.live.views.m5),
     vd: (d) => d && d.s && d.s.live,
     ofr: (d) => d && ((d.tr && d.tr.live) || d.checkouts_open),
@@ -125,261 +126,152 @@
   };
 
   // ---------- renderers ----------
-  // Every tab returns the SAME shape, drawn by one layout, so all 4 sites read alike:
-  // 8 tiles (same order) -> this site's highlights -> visitors per day -> funnel -> recent -> 5 breakdowns.
-  const OFF = "not tracked on this site yet";
-  const off = (label) => kpi(label, "–", OFF, "off");
-  const offBox = (title) => box(title, `<p class="empty">${OFF}</p>`, "offbox");
-  function layout(x) {
-    return `<div class="kpis">${x.kpis.join("")}</div>
-      ${x.top || ""}
-      ${x.highlights ? box(x.highlightsTitle || "This site", x.highlights) : ""}
-      ${x.chart ? box(x.chartTitle, x.chart) : offBox("Visitors per day")}
-      ${x.funnel ? box(x.funnel.title, bars(x.funnel.list, null, "funnel") + (x.funnel.note ? `<p class="note">${x.funnel.note}</p>` : "")) : offBox("Funnel")}
-      ${box(x.recentTitle, x.recent)}
-      <div class="grid">
-        ${x.refs ? box("Where they came from", bars(x.refs)) : offBox("Where they came from")}
-        ${x.pages ? box("Pages", bars(x.pages, x.pageLabel)) : offBox("Pages")}
-        ${x.countries ? box("Countries", bars(x.countries, COUNTRY)) : offBox("Countries")}
-        ${x.devices ? box("Devices", bars(x.devices, (k) => (k ? k[0].toUpperCase() + k.slice(1) : k))) : offBox("Devices")}
-        ${x.langs ? box("Languages", bars(x.langs, LANG)) : offBox("Languages")}
-      </div>
-      ${x.more || ""}
-      ${x.footnote ? `<p class="note">${x.footnote}</p>` : ""}`;
+  // Every site tab reads the same way, top to bottom:
+  // what needs you -> 6 tiles -> orders/recent -> visitors per day -> funnel -> "More stats" (folded away).
+  function attnBox(list) {
+    const on = (list || []).filter((x) => x.n > 0);
+    if (!on.length) return '<p class="clear">✓ Nothing needs you right now</p>';
+    return `<div class="attn"><h3>Needs you</h3>${on.map((x) => `<div class="row"><span>${esc(x.k)}</span><b>${num(x.n)}</b></div>`).join("")}</div>`;
   }
-  // The 4 visitor tiles, from a site's hq_*traffic() result.
-  const since = (t) => (t.tracking_since && Date.now() - new Date(t.tracking_since) < 864e5 * t.days ? "counting since " + when(t.tracking_since) : "");
-  const visitTiles = (t) => [
-    kpi("On the site now", num(t.live), "visitors · last 5 min", "live"),
+  const has = (l) => l && l.length;
+  function layout(x, id) {
+    const extra = [
+      has(x.refs) ? box("Where they came from", bars(x.refs)) : "",
+      has(x.pages) ? box("Pages", bars(x.pages, x.pageLabel)) : "",
+      has(x.countries) ? box("Countries", bars(x.countries, COUNTRY)) : "",
+      has(x.devices) ? box("Devices", bars(x.devices, (k) => (k ? k[0].toUpperCase() + k.slice(1) : k))) : "",
+      has(x.langs) ? box("Languages", bars(x.langs, LANG)) : "",
+    ].join("");
+    const open = store.get("more." + id, false);
+    return attnBox(x.attn)
+      + `<div class="kpis">${x.kpis.join("")}</div>`
+      + box(x.recentTitle, x.recent)
+      + (x.highlights ? box(x.highlightsTitle, x.highlights) : "")
+      + (x.chart ? box(x.chartTitle, x.chart) : "")
+      + (x.funnel ? box(x.funnel.title, bars(x.funnel.list, null, "funnel") + (x.funnel.note ? `<p class="note">${x.funnel.note}</p>` : "")) : "")
+      + `<details class="more" data-more="${id}"${open ? " open" : ""}><summary>More stats</summary>
+          ${extra ? `<div class="grid">${extra}</div>` : ""}${x.more || ""}${x.footnote ? `<p class="note">${x.footnote}</p>` : ""}</details>`;
+  }
+  // The 3 visitor tiles, from a site's hq_*traffic() result.
+  const visitTiles = (t, days) => [
+    kpi("On the site now", num(t.live), "last 5 min", "live"),
     kpi("Visitors today", num(t.today), num(t.views_today) + " page views"),
-    kpi("Visitors · " + t.days + "d", num(t.visitors), since(t)),
-    kpi("Page views · " + t.days + "d", num(t.views)),
+    kpi("Visitors · " + (t.days || days) + "d", num(t.visitors), num(t.views) + " page views"),
   ];
   const qrow = (label, n, warn) => `<div class="row"><span>${esc(label)}</span><b style="${n && warn ? "color:var(--warn)" : ""}">${num(n)}</b></div>`;
-  const attn = (n, what) => kpi("Needs attention", num(n), what, n ? "warn" : "");
+  // test sign-ups from QA runs aren't real people
+  const realEmail = (e) => e && !/@mailinator\.|^qa\d+@|^obscan_/i.test(e);
 
   const R = {};
+  // Per-site "needs you" list + the one-line summary the HOME tab shows. Same numbers as the site tab.
+  const SUM = {};
 
-  // What people do on OB / OFR / KL (same keys as VD's activity, without VD's builder parts).
+  // What people do on OB / OFR / KL (clicks, sections, scroll, form boxes, exits, errors).
   function actBox(a) {
-    if (!a) return "";
-    if (!a.tracking_since) return box("What people do on the site", '<p class="empty">Click tracking is on. Nothing recorded yet.</p>');
+    if (!a || !a.tracking_since) return "";
     const tm = a.time || {};
     const ppl = (l) => (l || []).map((x) => ({ k: x.k, n: x.p != null ? x.p : x.n }));
-    return box("Top clicks · people · since " + when(a.tracking_since), bars(ppl(a.clicks)))
+    return box("Top clicks · people", bars(ppl(a.clicks)))
       + `<div class="grid">`
       + box("Time on site", bars([{ k: "Under 30 sec", n: tm.u30 || 0 }, { k: "30 sec - 3 min", n: tm.m1_3 || 0 }, { k: "3 min +", n: tm.m3 || 0 }])
           + (tm.median != null ? `<p class="note">Half of visits are under ${Math.round(tm.median)} sec.</p>` : ""))
-      + box("Sections people saw", bars(ppl(a.sections)))
-      + box("Scroll depth", bars((a.scroll || []).map((x) => ({ k: "Scrolled " + x.k + "% of a page", n: x.p }))))
-      + box("Form boxes touched", bars(ppl(a.fields)))
-      + box("Menu picks", bars(a.picks))
-      + box("Pages people left from", bars(a.exits))
-      + box("Links out", bars(a.out))
+      + (has(a.sections) ? box("Sections people saw", bars(ppl(a.sections))) : "")
+      + (has(a.scroll) ? box("Scroll depth", bars(a.scroll.map((x) => ({ k: "Scrolled " + x.k + "% of a page", n: x.p })))) : "")
+      + (has(a.fields) ? box("Form boxes touched", bars(ppl(a.fields))) : "")
+      + (has(a.picks) ? box("Menu picks", bars(a.picks)) : "")
+      + (has(a.exits) ? box("Pages people left from", bars(a.exits)) : "")
+      + (has(a.out) ? box("Links out", bars(a.out)) : "")
       + `</div>`
-      + ((a.errors || []).length ? box("Site errors visitors hit", bars(a.errors)) : "");
+      + (has(a.errors) ? box("Site errors visitors hit", bars(a.errors)) : "");
   }
 
+  // ---------- OB ----------
+  SUM.ob = (d) => {
+    const L = d.live || {}, v = L.views || {}, s = L.sales || {}, ap = d.approvals || {};
+    const T = d.tr && d.tr.tracking_since ? d.tr : null;
+    return { now: T ? T.live : v.m5, nowWhat: T ? "on now" : "views · last 5 min", today: T ? T.today : v.today, todayWhat: T ? "visitors today" : "page views today",
+      sales: s.cents_today, salesN: s.today,
+      attn: [{ k: "Approvals waiting", n: ap.pending || 0 }] };
+  };
   R.ob = function (d) {
     const L = d.live || {}, v = L.views || {}, s = L.sales || {}, u = L.signups || {}, g = d.range || {}, ser = L.series || {};
-    const ap = d.approvals || {}, b = L.bounty || {};
     const games = ((L.plays && L.plays.games) || []).slice(0, 10).map((x) => ({ k: x.slug, n: x.plays }));
-    const need = (ap.pending || 0) + (b.pending_claims || 0);
     const dev = [{ k: "mobile", n: v.mobile_today || 0 }, { k: "desktop", n: v.desktop_today || 0 }].filter((x) => x.n);
     const T = d.tr && d.tr.tracking_since ? d.tr : null;
+    const subs = (d.subs_latest || []).filter((x) => realEmail(x.email));
     return layout({
+      attn: SUM.ob(d).attn,
       kpis: [
-        ...(T ? visitTiles(T) : [
-        kpi("On the site now", num(v.m5), "page views · last 5 min", "live"),
-        kpi("Visitors today", "–", num(v.today) + " page views today · OB counts views only", "off"),
-        kpi("Visitors · " + d.days + "d", "–", "OB counts page views only", "off"),
-        kpi("Page views · " + d.days + "d", num(g.views), "last hour " + num(v.h1))]),
+        ...(T ? visitTiles(T, d.days) : [
+          kpi("On the site now", num(v.m5), "page views · last 5 min", "live"),
+          kpi("Page views today", num(v.today), "last hour " + num(v.h1)),
+          kpi("Page views · " + d.days + "d", num(g.views))]),
         kpi("Sales today", money(s.cents_today), num(s.today) + " sold", "hot"),
         kpi("Revenue · all time", money(s.cents_total), num(s.total) + " sales · " + money(g.cents) + " in " + d.days + "d"),
-        kpi("Signups", num(u.subscribers_total), "email list · +" + num(g.subs) + " in " + d.days + "d · " + num(u.total) + " accounts"),
-        attn(need, `${num(ap.pending || 0)} approvals · ${num(b.pending_claims || 0)} bounty claims`),
+        kpi("Signups", num(u.subscribers_total), "email list · +" + num(g.subs) + " in " + d.days + "d"),
       ],
-      highlightsTitle: "Views · last 24 hours",
-      highlights: hourChart(ser.hours, ser.views),
+      recentTitle: "Recent sales · Save Lost Angeles",
+      recent: (s.latest || []).length ? s.latest.map((x) =>
+        `<div class="item"><span class="t">${money(x.cents)}</span> · ${esc(x.tag || "guest")} <span class="m">· ${when(x.at)}</span></div>`).join("") : '<p class="empty">No sales yet.</p>',
       chartTitle: (T ? "Visitors per day · " : "Page views per day · ") + d.days + "d",
       chart: T ? dayChart(T.daily, d.days, "visitors") : dayChart(g.daily, d.days),
-      funnel: { title: "Funnel · today", list: [
-        { k: "Page views", n: v.today || 0 }, { k: "Save Lost Angeles page views", n: v.sla_page_today || 0 },
-        { k: "New accounts", n: u.today || 0 }, { k: "Bought", n: s.today || 0 }] },
-      recentTitle: "Recent orders",
-      recent: (s.latest || []).length ? s.latest.map((x) =>
-        `<div class="item"><span class="t">${money(x.cents)}</span> · ${esc(x.tag || "guest")} <span class="m">· Save Lost Angeles · ${when(x.at)}</span></div>`).join("") : '<p class="empty">No sales yet.</p>',
-      refs: T ? T.refs : (v.top_refs || []).length ? v.top_refs.map((x) => ({ k: x.ref, n: x.n })) : [],
+      refs: T ? T.refs : (v.top_refs || []).map((x) => ({ k: x.ref, n: x.n })),
       pages: T ? T.pages : g.pages,
       devices: T ? T.devices : dev,
-      countries: T && T.countries.length ? T.countries : null,
-      langs: T && T.langs.length ? T.langs : null,
-      more: `<div class="grid">
-          ${box("Most played", bars(games))}
-          ${box("Latest email signups", (d.subs_latest || []).length ? d.subs_latest.map((x) =>
+      countries: T ? T.countries : null,
+      langs: T ? T.langs : null,
+      more: box("Views · last 24 hours", hourChart(ser.hours, ser.views))
+        + `<div class="grid">
+          ${box("Most played games", bars(games))}
+          ${box("Latest email signups", subs.length ? subs.slice(0, 8).map((x) =>
             `<div class="item"><div class="t">${esc(x.email)}</div><div class="m">${esc(x.source || "")} · ${ago(x.at)}</div></div>`).join("") : '<p class="empty">None yet.</p>')}
-          ${box("Hire the Lab leads", (d.leads || []).length ? d.leads.map((x) =>
-            `<div class="item"><div class="t">${esc(x.name || "")} · ${esc(x.service || "")}</div><div class="m">${esc(x.email || "")} · ${ago(x.at)}</div></div>`).join("") : '<p class="empty">No leads yet.</p>')}
-          ${box("More", qrow("Accounts", u.total) + qrow("Gamertags", u.gamertags) + qrow("Bounty entries", b.entries) + qrow("Scores today", L.plays && L.plays.scores_today) + qrow("Linked devices", d.devices) + qrow("Approvals approved / building", (ap.approved || 0) + (ap.building || 0)))}
+          ${(d.leads || []).length ? box("Hire the Lab leads", d.leads.map((x) =>
+            `<div class="item"><div class="t">${esc(x.name || "")} · ${esc(x.service || "")}</div><div class="m">${esc(x.email || "")} · ${ago(x.at)}</div></div>`).join("")) : ""}
+          ${box("Accounts", qrow("Accounts", u.total) + qrow("Gamertags", u.gamertags) + qrow("Scores today", L.plays && L.plays.scores_today))}
         </div>` + actBox(d.act),
-      footnote: T ? "Admin and owner pages aren't counted. Countries and languages start from when visitor tracking went on."
-        : "Where they came from and Devices are today only. Admin visits aren't counted.",
-    });
+      footnote: T ? "Admin and owner pages aren't counted." : "OB counts page views (not separate visitors). Where they came from and Devices are today only.",
+    }, "ob");
   };
 
-  // ---------- Vault Decks codes (11/14): give a person a friend code, make promo codes, hand out free decks ----------
-  const SITE = "https://vaultdeckstcg.com";
-  let lastMade = null;      // the code just made (stays on screen through auto refresh)
-  let codeMode = "ref";
-  const offTxt = (c) => (c.cents_off ? money(c.cents_off) + " off" : c.pct_off + "% off");
-  const shareMsg = (c) => c.kind === "referral"
-    ? `Your Vault Decks code is ${c.code}. Friends get ${offTxt(c)} their Vault Deck with it, and every 5 orders with your code = a free Vault Deck for you.\nShare this link: ${SITE}/preorder.html?code=${c.code}\nCheck your progress: ${SITE}/rewards.html?code=${c.code}`
-    : c.kind === "reward"
-    ? `You earned a free Vault Deck! Your code is ${c.code} (${money(c.cents_off)} off, one use). Build yours here: ${SITE}/preorder.html?code=${c.code}\nYou only pay shipping, tax and any extras you add.`
-    : `Use code ${c.code} for ${offTxt(c)} your Vault Deck: ${SITE}/preorder.html?code=${c.code}`;
-  // ---------- VD: what people build + do (vd_builds + site_actions, tracked from 11/14) ----------
+  // ---------- VD: what people build + do ----------
   const STEPNAME = ["Started a build", "Picked a theme", "Opened the order form", "Filled in the address", "Got a shipping price", "Went to Stripe checkout"];
-  const FIELD = { name: "Name", email: "Email", aName: "Name on package", aLine1: "Street", aLine2: "Apt / unit", aCity: "City", aState: "State", aZip: "ZIP", aCountry: "Country", notes: "Custom cover notes", code: "Code box" };
-  function activityBox(a) {
-    if (!a) return box("What people build", '<p class="empty">Builds tracking not loaded.</p>');
-    const steps = (a.steps || []).map((x) => ({ k: STEPNAME[x.n] || "Step " + x.n, n: x.c }));
-    const builds = (a.builds || []).slice(0, 25).map((b) => {
-      const stop = b.step_n < 5 ? "got as far as: " + esc(STEPNAME[b.step_n] || b.step) : "went to checkout";
+  const FIELD = { name: "Name", email: "Email", aName: "Name on package", aLine1: "Street", aLine2: "Apt / unit", aCity: "City", aState: "State", aZip: "ZIP", aCountry: "Country", notes: "Custom cover notes" };
+  function buildsBox(a) {
+    if (!a) return "";
+    const builds = (a.builds || []).slice(0, 15).map((b) => {
+      const stop = b.step_n < 5 ? "stopped at: " + esc(STEPNAME[b.step_n] || b.step) : "went to checkout";
       return `<div class="item"><div class="t">${esc(b.theme || "No theme yet")} · ${b.book === "slab" ? "Slab Book" : "Card Book"}${b.tier === "full" ? " · Fully Custom" : ""} · <b>$${num(b.grand)}</b></div>
-        <div class="m">${num(b.pages)} pages${b.slabs ? " · " + b.slabs + " slab" : ""}${b.pt100 ? " · " + b.pt100 + " x100pt" : ""}${b.colors ? " · " + b.colors + " color upgrades" : ""}${b.custom ? " · custom cover" : ""}${b.ship != null ? " · ship $" + b.ship : ""}</div>
         <div class="m">${esc(COUNTRY(b.country))} · ${esc(b.device || "")}${b.secs ? " · " + Math.round(b.secs / 6) / 10 + " min" : ""} · ${ago(b.at)}</div>
         <div><span class="chip ${b.step_n >= 4 ? "good" : b.step_n >= 2 ? "warn" : "dim"}">${stop}</span>${b.last_field ? `<span class="chip dim">last box: ${esc(FIELD[b.last_field] || b.last_field)}</span>` : ""}</div></div>`;
     }).join("");
+    return box("Recent builds (didn't have to buy)", builds || '<p class="empty">No builds yet.</p>');
+  }
+  function vdMore(a) {
+    if (!a) return "";
     const tm = a.time || {};
-    const scroll = (a.scroll || []).map((x) => ({ k: "Scrolled " + x.k + "% of the page", n: x.p }));
     const ppl = (l, f) => (l || []).map((x) => ({ k: f ? f(x.k) : x.k, n: x.p != null ? x.p : x.n }));
-    return box("How far builders get · since 11/14", bars(steps, null, "funnel"))
-      + box("Recent builds", builds || '<p class="empty">No builds yet.</p>')
-      + `<div class="grid">`
+    return `<div class="grid">`
       + box("Themes picked", bars(a.themes))
       + box("Book · tier", bars(a.books, (k) => String(k).replace("slab", "Slab Book").replace("card", "Card Book").replace("std", "standard").replace("full", "Fully Custom")))
       + box("Last box before leaving the form", bars((a.stopped_at || []).map((x) => ({ k: FIELD[x.k] || x.k, n: x.n }))))
       + box("Time on site", bars([{ k: "Under 30 sec", n: tm.u30 || 0 }, { k: "30 sec - 3 min", n: tm.m1_3 || 0 }, { k: "3 min +", n: tm.m3 || 0 }])
           + (tm.median != null ? `<p class="note">Half of visits are under ${Math.round(tm.median)} sec.</p>` : ""))
       + `</div>`
-      + box("Top clicks (people)", bars(ppl(a.clicks)))
+      + box("Top clicks · people", bars(ppl(a.clicks)))
       + `<div class="grid">`
-      + box("Sections people saw", bars(ppl(a.sections)))
-      + box("Scroll depth · order page", bars(scroll))
-      + box("Form boxes touched", bars(ppl(a.fields, (k) => FIELD[k] || k)))
-      + box("Links out", bars(a.out))
+      + (has(a.sections) ? box("Sections people saw", bars(ppl(a.sections))) : "")
+      + (has(a.scroll) ? box("Scroll depth · order page", bars(a.scroll.map((x) => ({ k: "Scrolled " + x.k + "% of the page", n: x.p })))) : "")
+      + (has(a.fields) ? box("Form boxes touched", bars(ppl(a.fields, (k) => FIELD[k] || k))) : "")
+      + (has(a.out) ? box("Links out", bars(a.out)) : "")
       + `</div>`
-      + ((a.errors || []).length ? box("Site errors buyers hit", bars(a.errors)) : "");
+      + (has(a.errors) ? box("Site errors buyers hit", bars(a.errors)) : "");
   }
-
-  function codesBox(cd) {
-    if (!cd) return box("Codes & rewards", '<p class="note warn">Codes aren\'t switched on in the database yet.</p>');
-    const goal = (cd.cfg && cd.cfg.goal) || 5, ref$ = ((cd.cfg && cd.cfg.ref_cents) || 2500) / 100;
-    const codes = cd.codes || [];
-    const ready = codes.filter((c) => c.kind === "referral" && c.stats && c.stats.ready > 0);
-    const made = lastMade ? `<div class="made"><div class="m">${lastMade.kind === "reward" ? "Free-deck code for " + esc(lastMade.owner_name || "") : lastMade.kind === "referral" ? "Code for " + esc(lastMade.owner_name || "") : "Promo code"} · ${esc(offTxt(lastMade))}</div>
-        <div class="big">${esc(lastMade.code)}</div><button data-share="${esc(lastMade.code)}">Send it to them</button><button class="ghost" data-copy="${esc(lastMade.code)}">Copy message</button></div>` : "";
-    const item = (c) => {
-      const st = c.stats || {};
-      const dead = !c.active || (c.expires_at && new Date(c.expires_at) < new Date()) || (c.max_uses && st.uses >= c.max_uses);
-      let line2 = "", chips = "";
-      if (c.kind === "referral") {
-        line2 = esc(c.owner_name || "") + (c.owner_email ? " · " + esc(c.owner_email) : "");
-        chips = `<span class="chip acc">${st.ready > 0 ? goal : st.toward_next || 0}/${goal} toward free deck</span><span class="chip dim">${num(st.credits)} credits · ${num(st.rewards_given)} free given</span>`
-          + (st.ready > 0 ? `<button class="mini warnb" data-reward="${esc(c.code)}">Free deck ready · make code</button>` : "");
-      } else if (c.kind === "reward") {
-        line2 = "Free Vault Deck for " + esc(c.owner_name || "") + " (from " + esc(c.parent_code) + ")";
-        chips = st.uses ? '<span class="chip good">Used</span>' : '<span class="chip warn">Not used yet</span>';
-      } else {
-        line2 = (c.max_uses ? num(st.uses) + " of " + num(c.max_uses) + " used" : num(st.uses) + " used") + (c.expires_at ? " · ends " + new Date(new Date(c.expires_at) - 1).toLocaleDateString("en-US", { month: "short", day: "numeric" }) : "");
-      }
-      return `<div class="item${dead ? " off" : ""}"><div class="t">${esc(c.code)} · ${esc(offTxt(c))}${dead ? ' <span class="chip dim">off</span>' : ""}</div>
-        <div class="m">${line2}${st.discount_cents ? " · " + money(st.discount_cents) + " given in discounts" : ""}</div>
-        <div>${chips}<button class="mini ghost" data-copy="${esc(c.code)}">Copy message</button>${c.kind !== "reward" ? `<button class="mini ghost" data-active="${esc(c.code)}" data-on="${c.active ? 0 : 1}">${c.active ? "Turn off" : "Turn on"}</button>` : ""}</div></div>`;
-    };
-    const refs = codes.filter((c) => c.kind === "referral"), promos = codes.filter((c) => c.kind === "promo"), rewards = codes.filter((c) => c.kind === "reward");
-    const recent = (cd.recent || []).slice(0, 8).map((u) => `<div class="item"><div class="m"><b>${esc(u.code)}</b> · ${esc(u.order_no || "")} · −${money(u.discount_cents)} · ${esc(u.buyer_email || "")}${u.credited ? ' · <span class="chip good">+1 credit</span>' : ""} · ${ago(u.created_at)}</div></div>`).join("");
-    return box("Codes & rewards", `
-      ${ready.length ? `<p class="note warn"><b>${ready.length} free Vault Deck${ready.length > 1 ? "s" : ""} earned.</b> Tap "Free deck ready" below to make their code.</p>` : ""}
-      ${made}
-      <div class="seg"><button data-mode="ref" class="${codeMode === "ref" ? "on" : ""}">Give someone a code</button><button data-mode="promo" class="${codeMode === "promo" ? "on" : ""}">Make a promo code</button></div>
-      <form class="cform" id="cfRef" ${codeMode === "ref" ? "" : "hidden"}>
-        <input id="crName" placeholder="Their name or @handle" autocomplete="off" required>
-        <input id="crEmail" type="email" placeholder="Their email (optional)" autocomplete="off" inputmode="email">
-        <div class="two"><label>Friends get $<input id="crOff" type="number" min="1" max="999" value="${ref$}" inputmode="numeric"> off</label>
-          <input id="crCode" placeholder="Code (optional)" autocomplete="off" autocapitalize="characters"></div>
-        <button>Make their code</button>
-        <p class="note">Every paid order with their code = 1 credit. ${goal} credits = a free Vault Deck. Add their email so their own orders don't count.</p>
-      </form>
-      <form class="cform" id="cfPromo" ${codeMode === "promo" ? "" : "hidden"}>
-        <input id="cpCode" placeholder="Code like HOLIDAY20 (or blank)" autocomplete="off" autocapitalize="characters">
-        <div class="two"><input id="cpAmt" type="number" min="1" max="999" placeholder="Amount" inputmode="numeric" required>
-          <select id="cpType"><option value="usd">$ off</option><option value="pct">% off</option></select></div>
-        <div class="two"><input id="cpMax" type="number" min="1" placeholder="Max uses" inputmode="numeric">
-          <label class="dt">Ends <input id="cpEnd" type="date"></label></div>
-        <button>Make promo code</button>
-      </form>
-      <p class="note warn" id="cErr"></p>
-      ${refs.length ? `<h4>Friend codes · ${refs.length}</h4>` + refs.map(item).join("") : ""}
-      ${promos.length ? `<h4>Promo codes · ${promos.length}</h4>` + promos.map(item).join("") : ""}
-      ${rewards.length ? `<h4>Free-deck codes · ${rewards.length}</h4>` + rewards.map(item).join("") : ""}
-      ${recent ? `<h4>Last orders with a code</h4>` + recent : ""}
-      ${!codes.length ? '<p class="empty">No codes yet. Make the first one above.</p>' : ""}`, "codes");
-  }
-  function codeBusy() {
-    const a = document.activeElement;
-    if (a && a.closest && a.closest(".cform")) return true;
-    return [...document.querySelectorAll(".cform input:not([type=number]):not([type=date])")].some((i) => i.value.trim());
-  }
-  function bindCodes(sb, cd) {
-    const err = (m) => { const e = $("cErr"); if (e) e.textContent = m || ""; };
-    const byCode = (k) => ((cd && cd.codes) || []).find((c) => c.code === k) || (lastMade && lastMade.code === k ? lastMade : null);
-    const refresh = () => { delete cache.vd; show(true); };
-    app.querySelectorAll("[data-mode]").forEach((b) => (b.onclick = () => {
-      codeMode = b.dataset.mode; app.querySelectorAll("[data-mode]").forEach((x) => x.classList.toggle("on", x === b));
-      $("cfRef").hidden = codeMode !== "ref"; $("cfPromo").hidden = codeMode !== "promo"; err(""); }));
-    const save = async (args, btn) => {
-      btn.disabled = true; err("");
-      const { data, error } = await sb.rpc("hq_vd_code_save", args);
-      btn.disabled = false;
-      if (error) return err(error.message);
-      lastMade = { code: data.code, kind: args.p_kind, owner_name: args.p_owner_name, cents_off: args.p_cents_off, pct_off: args.p_pct_off };
-      app.querySelectorAll(".cform input").forEach((i) => { if (i.id !== "crOff") i.value = ""; });
-      refresh();
-    };
-    const fr = $("cfRef"), fp = $("cfPromo");
-    if (fr) fr.onsubmit = (e) => { e.preventDefault();
-      const off = Math.round(+$("crOff").value * 100);
-      if (!(off >= 100)) return err("Set how many dollars off friends get.");
-      save({ p_kind: "referral", p_code: $("crCode").value.trim() || null, p_owner_name: $("crName").value.trim(), p_owner_email: $("crEmail").value.trim() || null, p_cents_off: off, p_pct_off: null }, fr.querySelector("button")); };
-    if (fp) fp.onsubmit = (e) => { e.preventDefault();
-      const amt = +$("cpAmt").value, pct = $("cpType").value === "pct";
-      if (!(amt > 0) || (pct && amt > 100)) return err(pct ? "Percent off is 1 to 100." : "Set how many dollars off.");
-      save({ p_kind: "promo", p_code: $("cpCode").value.trim() || null, p_cents_off: pct ? null : Math.round(amt * 100), p_pct_off: pct ? Math.round(amt) : null,
-        p_max_uses: +$("cpMax").value > 0 ? Math.round(+$("cpMax").value) : null, p_expires: $("cpEnd").value || null }, fp.querySelector("button")); };
-    const copy = (txt, btn) => {
-      const done = () => { const o = btn.textContent; btn.textContent = "Copied!"; setTimeout(() => (btn.textContent = o), 1500); };
-      if (navigator.clipboard) navigator.clipboard.writeText(txt).then(done, () => prompt("Copy this:", txt)); else prompt("Copy this:", txt);
-    };
-    app.querySelectorAll("[data-copy]").forEach((b) => (b.onclick = () => { const c = byCode(b.dataset.copy); if (c) copy(shareMsg(c), b); }));
-    app.querySelectorAll("[data-share]").forEach((b) => (b.onclick = () => { const c = byCode(b.dataset.share); if (!c) return;
-      if (navigator.share) navigator.share({ text: shareMsg(c) }).catch(() => {}); else copy(shareMsg(c), b); }));
-    app.querySelectorAll("[data-active]").forEach((b) => (b.onclick = async () => {
-      if (b.dataset.on === "0" && !confirm("Turn off " + b.dataset.active + "? Nobody can use it until you turn it back on.")) return;
-      b.disabled = true;
-      const { error } = await sb.rpc("hq_vd_code_active", { p_code: b.dataset.active, p_active: b.dataset.on === "1" });
-      if (error) { b.disabled = false; return err(error.message); }
-      refresh(); }));
-    app.querySelectorAll("[data-reward]").forEach((b) => (b.onclick = async () => {
-      const ref = byCode(b.dataset.reward);
-      if (!confirm("Make a one-time free Vault Deck code for " + ((ref && ref.owner_name) || b.dataset.reward) + "? This uses " + ((cd.cfg && cd.cfg.goal) || 5) + " of their credits.")) return;
-      b.disabled = true;
-      const { data, error } = await sb.rpc("hq_vd_code_reward", { p_code: b.dataset.reward });
-      if (error) { b.disabled = false; return err(error.message); }
-      lastMade = { code: data.code, kind: "reward", owner_name: ref && ref.owner_name, cents_off: data.cents_off };
-      window.scrollTo(0, 0); refresh(); }));
-  }
-
+  SUM.vd = (d) => {
+    const s = d.s || {}, o = d.o || {}, t = o.totals || {}, em = o.emails || {};
+    return { now: s.live, nowWhat: "on now", today: s.today, todayWhat: "visitors today", sales: t.cents_today, salesN: t.today,
+      attn: [{ k: "Orders to build", n: t.queued || 0 }, { k: "Custom orders waiting on details", n: t.need_specs || 0 },
+        { k: "Order emails failed", n: (em.failed || 0) + (em.error || 0) }] };
+  };
   R.vd = function (d) {
     const s = d.s || {}, o = d.o || {}, t = o.totals || {}, f = s.funnel || {}, em = o.emails || {}, wl = o.waitlist || {};
     const PAGES = { "/preorder.html": "Vault Deck builder", "/": "Home", "/mini.html": "Mini (coming soon)", "/wall.html": "LED Wall (coming soon)", "/terms.html": "Terms", "/privacy.html": "Privacy" };
@@ -391,43 +283,43 @@
         <div class="m">${esc(addr(x.shipping && x.shipping.name, x.shipping))}</div>
         <div>${shipped ? `<span class="chip good">Shipped ${when(x.shipped_at)}${x.tracking ? " · " + esc(x.tracking) : ""}</span>` : '<span class="chip acc">In line</span>'}
         ${x.is_custom ? (need ? '<span class="chip warn">Custom · waiting on details</span>' : '<span class="chip good">Custom · details in</span>') : ""}
-        ${x.has_label ? '<span class="chip good">Label bought</span>' : ""}${x.ship_cents ? `<span class="chip dim">ship paid ${money(+x.ship_cents)}</span>` : ""}</div></div>`;
+        ${x.has_label ? '<span class="chip good">Label bought</span>' : ""}</div></div>`;
     };
     const orders = o.orders || [];
     const failed = (em.failed || 0) + (em.error || 0);
-    const rewardsReady = ((d.c && d.c.codes) || []).filter((c) => c.kind === "referral" && c.stats && c.stats.ready > 0).length;
-    const need = (t.need_specs || 0) + failed + rewardsReady;
     return layout({
-      top: codesBox(d.c),
+      attn: SUM.vd(d).attn,
       kpis: [
-        kpi("On the site now", num(s.live), "visitors · last 5 min", "live"),
+        kpi("On the site now", num(s.live), "last 5 min", "live"),
         kpi("Visitors today", num(s.today)),
-        kpi("Visitors · " + s.days + "d", num(s.visitors)),
-        kpi("Page views · " + s.days + "d", num(s.views)),
+        kpi("Visitors · " + s.days + "d", num(s.visitors), num(s.views) + " page views"),
         kpi("Sales today", money(t.cents_today), num(t.today) + " orders", "hot"),
-        kpi("Revenue · all time", money(t.cents), num(t.paid) + " orders · " + num(f.paid) + " in " + s.days + "d"),
-        kpi("Signups", num(wl.total), "waitlist" + (Object.keys(wl.by_product || {}).length ? " · " + Object.entries(wl.by_product).map(([k, n]) => esc(k) + " " + n).join(" · ") : "")),
-        attn(need, `${num(t.need_specs || 0)} custom waiting on details · ${num(failed)} emails failed${rewardsReady ? " · " + rewardsReady + " free deck" + (rewardsReady > 1 ? "s" : "") + " to give" : ""}`),
+        kpi("Revenue · all time", money(t.cents), num(t.paid) + " orders"),
+        kpi("Waitlist", num(wl.total), Object.entries(wl.by_product || {}).map(([k, n]) => esc(k) + " " + n).join(" · ")),
       ],
-      highlightsTitle: "Build queue and emails",
-      highlights: qrow("In line to build", t.queued) + qrow("Shipped", t.shipped) + qrow("Custom waiting on details", t.need_specs, 1)
-        + qrow("Emails waiting to send", em.pending, 1) + qrow("Emails sent", em.sent) + qrow("Emails failed", failed, 1)
-        + ((em.pending || 0) > 0 ? `<p class="note warn">If "waiting to send" keeps growing, the email service isn't connected.</p>` : "")
-        + (o.emails_failed || []).map((x) => `<div class="item"><div class="m">${esc(x.kind)} · ${ago(x.at)} · ${esc(x.error || "")}</div></div>`).join(""),
+      recentTitle: "Orders",
+      recent: orders.length ? orders.slice(0, 20).map(order).join("") : '<p class="empty">No orders yet.</p>',
       chartTitle: "Visitors per day · " + s.days + "d",
       chart: dayChart(s.daily, s.days, "visitors"),
-      funnel: { title: "Funnel · " + s.days + "d", note: pct(f.paid || 0, f.visited || 0) + " of builder visitors paid.", list: [
+      funnel: { title: "Builder funnel · " + s.days + "d", note: pct(f.paid || 0, f.visited || 0) + " of builder visitors paid.", list: [
         { k: "Visited the builder", n: f.visited || 0 }, { k: "Started building", n: f.built || 0 },
-        { k: "Opened the checkout form", n: f.form || 0 }, { k: "Got a shipping price", n: f.quoted || 0 },
+        { k: "Opened the order form", n: f.form || 0 }, { k: "Got a shipping price", n: f.quoted || 0 },
         { k: "Went to checkout", n: f.checkout || 0 }, { k: "Paid", n: f.paid || 0 }] },
-      recentTitle: "Recent orders",
-      recent: orders.length ? orders.slice(0, 20).map(order).join("") : '<p class="empty">No orders yet.</p>',
       refs: s.refs, pages: s.pages, pageLabel: (k) => PAGES[k] || k, countries: s.countries, devices: s.devices, langs: s.langs,
-      more: activityBox(d.a),
+      more: buildsBox(d.a) + vdMore(d.a)
+        + (em.sent || em.pending || failed ? box("Order emails", qrow("Sent", em.sent) + qrow("Waiting to send", em.pending, 1) + qrow("Failed", failed, 1)
+          + (o.emails_failed || []).map((x) => `<div class="item"><div class="m">${esc(x.kind)} · ${ago(x.at)} · ${esc(x.error || "")}</div></div>`).join("")) : ""),
       footnote: 'Tip: put <b>?ref=tiktok</b> or <b>?ref=whatnot</b> on links you post and they show up by name under "Where they came from".',
-    });
+    }, "vd");
   };
 
+  // ---------- OFR ----------
+  SUM.ofr = (d) => {
+    const s = d.sales || {}, c = d.collectors || {};
+    const T = d.tr && d.tr.tracking_since ? d.tr : null;
+    return { now: T ? T.live : null, nowWhat: "on now", today: T ? T.today : null, todayWhat: "visitors today", sales: s.cents_today, salesN: s.today,
+      attn: [{ k: "Orders to ship", n: s.to_ship || 0 }, { k: "Failed card claims · 24h", n: c.failed_claims_24h || 0 }] };
+  };
   R.ofr = function (d) {
     const s = d.sales || {}, st = d.states || {}, w = d.waitlist || {}, c = d.collectors || {}, m = d.market || {};
     const cards = d.cards || [];
@@ -437,114 +329,131 @@
         <div class="m">${esc(addr(x.shipping && x.shipping.name, x.shipping))}</div>
         <span class="chip ${x.status === "paid" ? "warn" : /refund/.test(x.status) ? "dim" : "good"}">${x.status === "paid" ? "Paid · to ship" : esc(x.status)}</span></div>`;
     const orders = Object.entries(m.orders || {}).map(([k, n]) => `<span class="chip">${esc(k.replace(/_/g, " "))} ${n}</span>`).join("");
-    const need = (s.to_ship || 0) + (c.failed_claims_24h || 0);
     const T = d.tr && d.tr.tracking_since ? d.tr : null;
     return layout({
+      attn: SUM.ofr(d).attn,
       kpis: [
-        ...(T ? visitTiles(T) : [off("On the site now"), off("Visitors today"), off("Visitors · range"), off("Page views · range")]),
+        ...(T ? visitTiles(T, d.days) : []),
         kpi("Sales today", money(s.cents_today), num(s.today) + " sold", "hot"),
-        kpi("Revenue · all time", money(s.cents), num(s.count) + " online · " + num(st.sold || 0) + "/" + cards.length + " cards sold"),
-        kpi("Signups", num(w.total), "waitlist · +" + num(w.today) + " today · " + num(c.accounts) + " collector accounts"),
-        attn(need, `${num(s.to_ship || 0)} to ship · ${num(c.failed_claims_24h || 0)} failed claims`),
+        kpi("Revenue · all time", money(s.cents), num(s.count) + " online sales"),
+        kpi("Cards sold", num(st.sold || 0) + " / " + cards.length, num(st.live || 0) + " on sale" + (d.checkouts_open ? " · " + d.checkouts_open + " in checkout" : "")),
       ],
-      highlightsTitle: "Cards · " + num(st.live || 0) + " on sale · " + num(d.checkouts_open || 0) + " in checkout",
-      highlights: `<div class="cards">${cards.map((x) => `<div class="cardno ${esc(x.state)}"><b>${esc(x.no)}</b>${STATE[x.state] || esc(x.state)}<br>${x.price ? money(x.price) : "–"}${x.waitlist ? `<br><span style="color:var(--acc)">${x.waitlist} waiting</span>` : ""}</div>`).join("")}</div>`,
-      funnel: { title: "Funnel · all time", list: [
-        { k: "Cards on sale now", n: st.live || 0 }, { k: "Waitlist signups", n: w.total || 0 },
-        { k: "In checkout now", n: d.checkouts_open || 0 }, { k: "Sold", n: st.sold || 0 }, { k: "Claimed by owner", n: c.claimed_cards || 0 }] },
-      recentTitle: "Recent orders",
+      recentTitle: "Orders",
       recent: (d.recent || []).length ? d.recent.map(sale).join("") : '<p class="empty">No online sales yet.</p>',
+      highlightsTitle: "Cards",
+      highlights: `<div class="cards">${cards.map((x) => `<div class="cardno ${esc(x.state)}"><b>${esc(x.no)}</b>${STATE[x.state] || esc(x.state)}<br>${x.price ? money(x.price) : "–"}${x.waitlist ? `<br><span style="color:var(--acc)">${x.waitlist} waiting</span>` : ""}</div>`).join("")}</div>`,
       ...(T ? { chartTitle: "Visitors per day · " + d.days + "d", chart: dayChart(T.daily, d.days, "visitors"),
         refs: T.refs, pages: T.pages, countries: T.countries, devices: T.devices, langs: T.langs } : {}),
-      more: box("Collectors and marketplace", qrow("Collector accounts", c.accounts) + qrow("Signups today", c.signups_today) + qrow("Cards claimed", c.claimed_cards)
-        + qrow("Failed card claims · 24h", c.failed_claims_24h, 1) + qrow("Waitlist emailed", w.notified) + qrow("Refunds", s.refunded, 1)
+      more: box("Collectors and marketplace", qrow("Collector accounts", c.accounts) + qrow("Cards claimed by owners", c.claimed_cards)
+        + qrow("Waitlist signups", w.total) + qrow("Waitlist emailed", w.notified) + qrow("Refunds", s.refunded, 1)
         + qrow("Active listings", m.listings) + qrow("Pending offers", m.offers) + (orders ? `<div style="margin-top:6px">${orders}</div>` : "")) + actBox(d.act),
-      footnote: T ? 'Tip: put <b>?ref=whatnot</b> or <b>?ref=tiktok</b> on links you post and they show up by name under "Where they came from".'
-        : "Film Relics' visitor counter is ready and switches on with the site's next update.",
-    });
+      footnote: 'Tip: put <b>?ref=whatnot</b> or <b>?ref=tiktok</b> on links you post and they show up by name under "Where they came from".',
+    }, "ofr");
   };
 
+  // ---------- KL (own project, own login; never on HOME) ----------
   R.kl = function (d) {
     const s = d.stats || {}, t = d.traffic || {}, w = d.waitlist || {}, q = d.queues || {}, g = d.gate || {};
     const thr = s.launch_threshold || 50, live = s.live_creators || 0;
-    const need = (q.reports_open || 0) + (q.issues_open || 0) + (q.collab_reports || 0) + (s.id_pending || 0) + (s.pending_content || 0);
     const T = d.tr && d.tr.tracking_since ? d.tr : null;
     return layout({
+      attn: [{ k: "Profiles to review", n: s.pending_content || 0 }, { k: "ID checks pending", n: s.id_pending || 0 }, { k: "Open reports", n: q.reports_open || 0 },
+        { k: "Open issue reports", n: q.issues_open || 0 }, { k: "Collab reports", n: q.collab_reports || 0 }, { k: "Industry emails queued", n: q.pending_industry_emails || 0 }],
       kpis: [
-        kpi("On the site now", num(t.live), "visitors · last 5 min", "live"),
-        kpi("Visitors today", num(t.today), num(t.views_today) + " views"),
-        kpi("Visitors · " + d.days + "d", num(t.visitors)),
-        kpi("Page views · " + d.days + "d", num(t.views)),
-        kpi("Sales today", "–", "no payments on KL yet", "off"),
-        kpi("Revenue · all time", "–", num(s.pro_creators) + " PRO creators (comped)", "off"),
-        kpi("Signups", num(s.signups_total), "+" + num(s.signups_24h) + " today · " + num(w.total) + " on fan waitlist"),
-        attn(need, `${num(s.pending_content)} to review · ${num(s.id_pending)} ID · ${num(q.reports_open)} reports`),
+        kpi("On the site now", num(t.live), "last 5 min", "live"),
+        kpi("Visitors today", num(t.today), num(t.views_today) + " page views"),
+        kpi("Visitors · " + d.days + "d", num(t.visitors), num(t.views) + " page views"),
+        kpi("Verified creators", num(live) + " / " + thr, s.launched ? "launched" : "toward launch", "hot"),
+        kpi("Signups", num(s.signups_total), "+" + num(s.signups_24h) + " today"),
+        kpi("Fan waitlist", num(w.total), num(s.pro_creators) + " PRO creators (comped)"),
       ],
-      highlightsTitle: "Verified creators toward launch",
-      highlights: `<div class="n" style="font-size:28px;font-weight:800">${num(live)} <span style="font-size:16px;color:var(--dim)">/ ${thr}</span>
-          ${s.launched ? '<span class="chip good" style="vertical-align:middle">Launched</span>' : '<span class="chip warn" style="vertical-align:middle">Pre-launch</span>'}</div>
-        <div class="prog"><i style="width:${Math.min(100, (live / thr) * 100)}%"></i></div>
-        <p class="note">${num(s.id_submitted)} sent ID · ${num(s.founding_filled)} founding spots used · ${num(s.open_to_collab)} open to collab · ${num(s.fans)} fans</p>`,
+      highlightsTitle: "Toward launch",
+      highlights: `<div class="prog"><i style="width:${Math.min(100, (live / thr) * 100)}%"></i></div>
+        <p class="note">${num(live)} of ${thr} verified creators · ${num(s.id_submitted)} sent ID · ${num(s.founding_filled)} founding spots used · ${num(s.open_to_collab)} open to collab · ${num(s.fans)} fans</p>`,
+      recentTitle: "Recent creator signups",
+      recent: (d.recent_creators || []).length ? d.recent_creators.map((x) =>
+        `<div class="item"><div class="t">${esc(x.name || "(no name)")}${x.handle ? " · @" + esc(x.handle) : ""}</div>
+         <div><span class="chip ${x.status === "approved" ? "good" : "warn"}">${esc(x.status)}</span><span class="chip ${x.verif === "verified" ? "good" : "dim"}">ID ${esc(x.verif)}</span>${x.pro ? '<span class="chip acc">PRO</span>' : ""}<span class="chip dim">${ago(x.at)}</span></div></div>`).join("") : '<p class="empty">None yet.</p>',
       chartTitle: "Visitors per day · " + d.days + "d",
       chart: dayChart(t.daily, d.days),
       funnel: { title: "Funnel · all time", note: pct(g.passes, g.views) + " pass the age gate.", list: [
         { k: "Saw the age gate", n: g.views || 0 }, { k: "Passed the age gate", n: g.passes || 0 },
         { k: "Made an account", n: s.signups_total || 0 }, { k: "Creator profiles", n: s.profiles_total || 0 },
         { k: "Live verified creators", n: live }] },
-      recentTitle: "Recent signups · creators",
-      recent: (d.recent_creators || []).length ? d.recent_creators.map((x) =>
-        `<div class="item"><div class="t">${esc(x.name || "(no name)")}${x.handle ? " · @" + esc(x.handle) : ""}</div>
-         <div><span class="chip ${x.status === "approved" ? "good" : "warn"}">${esc(x.status)}</span><span class="chip ${x.verif === "verified" ? "good" : "dim"}">ID ${esc(x.verif)}</span>${x.pro ? '<span class="chip acc">PRO</span>' : ""}<span class="chip dim">${ago(x.at)}</span></div></div>`).join("") : '<p class="empty">None yet.</p>',
       refs: t.refs, pages: t.pages,
       countries: T ? T.countries : null, devices: T ? T.devices : null, langs: T ? T.langs : null,
-      more: `<div class="grid">
-          ${box("Needs attention", qrow("Profiles to review", s.pending_content, 1) + qrow("ID checks pending", s.id_pending, 1) + qrow("Open reports", q.reports_open, 1)
-            + qrow("Open issue reports", q.issues_open, 1) + qrow("Collab reports", q.collab_reports, 1) + qrow("Tag suggestions", q.tag_suggestions)
-            + qrow("Creator grants waiting for signup", q.pending_creator_grants) + qrow("Industry emails queued", q.pending_industry_emails, 1))}
-          ${box("Engagement", qrow("Saves", s.saves_total) + qrow("Link clicks out", s.link_clicks) + qrow("Fans who saved someone", s.fans_engaged)
-            + qrow("Tag follows", s.tag_follows) + qrow("Swipes · 7d", s.swipes_7d) + qrow("Referrals", s.referrals_total)
-            + qrow("Signups · 7d (prev 7d)", s.signups_7d) + qrow("Deleted accounts · 7d", s.deleted_7d))}
-        </div>` + actBox(d.act),
-    });
+      more: box("Engagement", qrow("Saves", s.saves_total) + qrow("Link clicks out", s.link_clicks) + qrow("Fans who saved someone", s.fans_engaged)
+            + qrow("Tag follows", s.tag_follows) + qrow("Tag suggestions", q.tag_suggestions) + qrow("Swipes · 7d", s.swipes_7d) + qrow("Referrals", s.referrals_total)
+            + qrow("Signups · 7d", s.signups_7d) + qrow("Deleted accounts · 7d", s.deleted_7d) + qrow("Creator grants waiting for signup", q.pending_creator_grants))
+        + actBox(d.act),
+    }, "kl");
   };
 
   // ---------- Dev & testing board ----------
   // Where a link lives decides how the phone reaches it: 100.x = laptop/PC over Tailscale, 192.168.x = home Wi-Fi only.
+  const isWeb = (u) => /^https?:\/\//i.test(u || "");
   function reach(u) {
-    if (!u) return "";
+    if (!isWeb(u)) return "";
     if (/^https?:\/\/100\.\d+\.\d+\.\d+|\.ts\.net\b/.test(u)) return '<span class="chip acc">Tailscale</span>';
     if (/^https?:\/\/(192\.168\.|10\.)/.test(u)) return '<span class="chip warn">home Wi-Fi only</span>';
-    if (/^https?:\/\/(localhost|127\.)/.test(u)) return '<span class="chip dim">this computer only</span>';
+    if (/^https?:\/\/(localhost|127\.)/.test(u)) return '<span class="chip dim">that computer only</span>';
     return '<span class="chip good">online</span>';
   }
+  const machine = (x) => (/^pc\b/i.test(x.source || "") || /^[D-Z]:\\/i.test(x.url || "") ? "PC" : "laptop");
+  function devItem(x) {
+    const web = isWeb(x.url);
+    return `<div class="item dev">
+        <div class="t">${x.pinned ? "📌 " : ""}${esc(x.title)}</div>
+        ${web ? `<a class="open" href="${esc(x.url)}" target="_blank" rel="noopener">Open ↗</a>`
+          : x.url ? `<div class="file"><span>On the ${machine(x)}: ${esc(x.url)}</span><button class="mini ghost" data-copytext="${esc(x.url)}">Copy</button></div>` : ""}
+        ${x.note ? `<div class="m">${esc(x.note)}</div>` : ""}
+        <div class="dv">${reach(x.url)}${x.kind === "build" ? '<span class="chip">build</span>' : ""}<span class="chip dim">${esc(x.source || "")} · ${ago(x.at)}</span></div>
+        <div class="acts"><button class="mini" data-dev="${x.id}" data-a="done">✓ Done</button><button class="mini ghost" data-dev="${x.id}" data-a="${x.pinned ? "unpin" : "pin"}">${x.pinned ? "Unpin" : "Pin"}</button></div>
+      </div>`;
+  }
+  const WEEK = 864e5 * 7;
   R.dev = function (d) {
     const list = d.list || [];
+    const pinned = list.filter((x) => x.pinned);
+    const fresh = list.filter((x) => !x.pinned && Date.now() - new Date(x.at) < WEEK);
+    const old = list.filter((x) => !x.pinned && Date.now() - new Date(x.at) >= WEEK);
     const local = list.some((x) => /^https?:\/\/(100\.|192\.168\.)/.test(x.url || ""));
-    const items = list.map((x) => `<div class="item dev">
-        <div class="t">${x.pinned ? "📌 " : ""}${esc(x.title)}</div>
-        ${x.url ? `<a class="open" href="${esc(x.url)}" target="_blank" rel="noopener">Open ${esc(x.url.replace(/^https?:\/\//, "").slice(0, 60))}</a>` : ""}
-        ${x.note ? `<div class="m">${esc(x.note)}</div>` : ""}
-        <div>${reach(x.url)}<span class="chip dim">${esc(x.source || "")} · ${ago(x.at)}</span></div>
-        <div><button class="mini ghost" data-dev="${x.id}" data-a="${x.pinned ? "unpin" : "pin"}">${x.pinned ? "Unpin" : "Pin"}</button><button class="mini ghost" data-dev="${x.id}" data-a="done">Done · hide</button></div>
-      </div>`).join("");
-    return box("Things to test", items || '<p class="empty">Nothing posted yet. Any chat on the laptop or PC can send links here.</p>')
-      + (local ? box("Opening laptop / PC links on your phone", `<p class="note"><b>Anywhere:</b> install the Tailscale app on your phone and sign in as deadshift187 (same as the laptop). Links marked <span class="chip acc">Tailscale</span> then open from anywhere, as long as that computer is on.</p>
-          <p class="note"><b>At home:</b> links marked <span class="chip warn">home Wi-Fi only</span> work when the phone is on the house Wi-Fi.</p>
-          <p class="note">Nothing here is public; these addresses only work on your own devices.</p>`) : "")
-      + box("Add a link or note", `<form class="cform" id="devf">
-          <input id="dvT" placeholder="Title (e.g. GridFit build 2)" maxlength="120" required>
-          <input id="dvU" placeholder="Link (optional)" inputmode="url" autocapitalize="off" maxlength="500">
-          <input id="dvN" placeholder="Note (optional)" maxlength="1000">
-          <button>Add</button><p class="note warn" id="dvE"></p></form>`);
+    return (pinned.length ? box("Pinned", pinned.map(devItem).join("")) : "")
+      + box("New this week", fresh.length ? fresh.map(devItem).join("") : '<p class="empty">Nothing new. Any chat on the laptop or PC can send things here.</p>')
+      + (old.length ? `<details class="more" data-more="devold"${store.get("more.devold", false) ? " open" : ""}><summary>Older · ${old.length}</summary>
+          ${box("Older than a week", old.map(devItem).join("") + `<button class="ghost wide" id="devClearOld">Mark all ${old.length} older as done</button>`)}</details>` : "")
+      + `<details class="more" data-more="devadd"${store.get("more.devadd", false) ? " open" : ""}><summary>Add a link or note</summary>
+          ${box("Add", `<form class="cform" id="devf">
+            <input id="dvT" placeholder="Title (e.g. GridFit build 2)" maxlength="120" required>
+            <input id="dvU" placeholder="Link (optional)" inputmode="url" autocapitalize="off" maxlength="500">
+            <input id="dvN" placeholder="Note (optional)" maxlength="1000">
+            <button>Add</button><p class="note warn" id="dvE"></p></form>`)}</details>`
+      + (local ? `<details class="more" data-more="devhelp"${store.get("more.devhelp", false) ? " open" : ""}><summary>Links won't open?</summary>
+          ${box("Opening laptop / PC links on your phone", `<p class="note"><span class="chip acc">Tailscale</span> links open from anywhere once the Tailscale app on your phone is signed in as deadshift187 and switched on. The laptop or PC has to be on, with that chat's server running.</p>
+          <p class="note"><span class="chip warn">home Wi-Fi only</span> links only work on the house Wi-Fi.</p>
+          <p class="note">"On the PC / laptop" items are files: open them at that computer.</p>`)}</details>` : "");
   };
+  function copyText(txt, btn) {
+    const done = () => { const o = btn.textContent; btn.textContent = "Copied!"; setTimeout(() => (btn.textContent = o), 1500); };
+    if (navigator.clipboard) navigator.clipboard.writeText(txt).then(done, () => prompt("Copy this:", txt)); else prompt("Copy this:", txt);
+  }
   function bindDev(sb) {
     const refresh = () => { delete cache.dev; show(true); };
     app.querySelectorAll("[data-dev]").forEach((b) => (b.onclick = async () => {
       b.disabled = true;
       const { error } = await sb.rpc("hq_dev_set", { p_id: +b.dataset.dev, p_action: b.dataset.a });
       if (error) { b.disabled = false; return alert(error.message); }
+      const it = b.closest(".item"); if (it && b.dataset.a === "done") it.remove();
       refresh();
     }));
+    const clr = $("devClearOld");
+    if (clr) clr.onclick = async () => {
+      const old = (cache.dev.list || []).filter((x) => !x.pinned && Date.now() - new Date(x.at) >= WEEK);
+      if (!confirm("Mark " + old.length + " older items as done? They disappear from this list.")) return;
+      clr.disabled = true;
+      await Promise.all(old.map((x) => sb.rpc("hq_dev_set", { p_id: x.id, p_action: "done" })));
+      refresh();
+    };
     const f = $("devf");
     if (f) f.onsubmit = async (e) => {
       e.preventDefault();
@@ -553,10 +462,64 @@
       f.reset(); refresh();
     };
   }
+  SUM.dev = (d) => {
+    const list = d.list || [];
+    return { fresh: list.filter((x) => Date.now() - new Date(x.at) < 864e5).length, pinned: list.filter((x) => x.pinned), total: list.length };
+  };
+
+  // ---------- HOME: every site at a glance (OB, VD, OFR + Dev). KL stays on its own tab, never mixed in. ----------
+  const HOME_SITES = ["ob", "vd", "ofr"];
+  R.home = function (h) {
+    const card = (id) => {
+      const t = TABS.find((x) => x.id === id), d = h[id];
+      if (!d || d.signin) return `<button class="sitecard" data-go="${id}"><div class="sn">${esc(t.name)}</div><div class="m">Not signed in · tap to sign in</div></button>`;
+      if (d.err) return `<button class="sitecard" data-go="${id}"><div class="sn">${esc(t.name)}</div><div class="m warn">Couldn't load · tap to open</div></button>`;
+      const s = SUM[id](d), on = s.attn.filter((x) => x.n > 0);
+      return `<button class="sitecard${on.length ? " need" : ""}" data-go="${id}">
+          <div class="sn">${esc(t.name)}<span class="go">›</span></div>
+          <div class="nums">
+            <div><b class="${s.now ? "live" : ""}">${s.now == null ? "–" : num(s.now)}</b><span>${s.nowWhat}</span></div>
+            <div><b>${s.today == null ? "–" : num(s.today)}</b><span>${s.todayWhat}</span></div>
+            <div><b class="${s.sales ? "hot" : ""}">${money(s.sales)}</b><span>sales today${s.salesN ? " · " + s.salesN : ""}</span></div>
+          </div>
+          ${on.length ? `<div class="needs">${on.map((x) => `<span class="chip warn">${esc(x.k)} · ${num(x.n)}</span>`).join("")}</div>` : ""}
+        </button>`;
+    };
+    const dv = h.dev, ds = dv && !dv.signin && !dv.err ? SUM.dev(dv) : null;
+    const need = HOME_SITES.reduce((a, id) => a + (h[id] && !h[id].signin && !h[id].err ? SUM[id](h[id]).attn.filter((x) => x.n > 0).length : 0), 0);
+    const loaded = HOME_SITES.some((id) => h[id] && !h[id].signin && !h[id].err);
+    return (loaded && !need ? '<p class="clear">✓ Nothing needs you right now</p>' : "")
+      + HOME_SITES.map(card).join("")
+      + `<button class="sitecard" data-go="dev"><div class="sn">Dev &amp; testing<span class="go">›</span></div>
+          <div class="m">${ds ? (ds.fresh ? `<b>${ds.fresh} new today</b> · ` : "") + `${ds.total} things to test` : "Tap to open"}</div>
+          ${ds && ds.pinned.length ? `<div class="needs">${ds.pinned.map((x) => `<span class="chip acc">📌 ${esc(x.title)}</span>`).join("")}</div>` : ""}</button>
+        <button class="sitecard" data-go="kl"><div class="sn">Kinky Linxxx<span class="go">›</span></div><div class="m">Separate login · open the KL tab</div></button>`;
+  };
+  async function loadHome() {
+    const out = {};
+    const sess = {};
+    for (const p of ["outpost", "ofr"]) sess[p] = (await client(p).auth.getSession()).data.session;
+    await Promise.all([...HOME_SITES, "dev"].map(async (id) => {
+      const t = TABS.find((x) => x.id === id);
+      if (!sess[t.proj]) { out[id] = { signin: true }; return; }
+      try {
+        const d = await LOAD[id](client(t.proj), days);
+        d.days = d.days || days; cache[id] = d; stamps[id] = new Date(); out[id] = d;
+      } catch (e) { out[id] = cache[id] || { err: String((e && e.message) || e) }; }
+    }));
+    return out;
+  }
+
+  // don't redraw under the owner while they're typing in a form
+  function formBusy() {
+    const a = document.activeElement;
+    if (a && a.closest && a.closest(".cform")) return true;
+    return [...document.querySelectorAll(".cform input")].some((i) => i.value.trim());
+  }
 
   // ---------- state + views ----------
-  let active = store.get("tab", "ob");
-  if (!TABS.some((t) => t.id === active)) active = "ob";
+  let active = store.get("tab", "home");
+  if (!TABS.some((t) => t.id === active)) active = "home";
   let days = store.get("days", 30);
   const cache = {};       // last data per tab (memory only)
   const stamps = {};
@@ -564,7 +527,7 @@
 
   function drawTabs() {
     $("tabs").innerHTML = TABS.map((t) =>
-      `<button role="tab" data-id="${t.id}" class="${t.id === active ? "on" : ""}" aria-selected="${t.id === active}" aria-label="${esc(t.name)}">${t.id.toUpperCase()}${liveOf[t.id](cache[t.id]) ? '<span class="dot"></span>' : ""}</button>`).join("");
+      `<button role="tab" data-id="${t.id}" class="${t.id === active ? "on" : ""}" aria-selected="${t.id === active}" aria-label="${esc(t.name)}">${t.label || t.id.toUpperCase()}${liveOf[t.id](cache[t.id]) ? '<span class="dot"></span>' : ""}</button>`).join("");
     $("tabs").querySelectorAll("button").forEach((b) => (b.onclick = () => switchTab(b.dataset.id)));
   }
 
@@ -597,6 +560,11 @@
     $("range").style.visibility = t.noRange ? "hidden" : "visible";
     $("range").value = String(days);
     drawTabs();
+    if (t.id === "home") {
+      if (cache.home && !quiet) { paint(t, cache.home, null); setStamp(stampFor("home")); }
+      else if (!quiet) app.innerHTML = '<div class="loading">Loading…</div>';
+      return load(t, null, quiet);
+    }
     const sb = client(t.proj);
     const { data: { session } } = await sb.auth.getSession();
     if (t.id !== active) return;
@@ -611,8 +579,7 @@
     busy = true;
     $("refresh").disabled = true;
     try {
-      const sb = client(t.proj);
-      const data = await LOAD[t.id](sb, days);
+      const data = t.id === "home" ? await loadHome() : await LOAD[t.id](client(t.proj), days);
       if (t.id !== active) return;
       data.days = data.days || days;
       cache[t.id] = data;
@@ -642,9 +609,11 @@
   }
 
   function paint(t, data, session) {
-    app.innerHTML = R[t.id](data) + `<div class="foot"><span>${esc(session ? session.user.email : "")} · ${esc(t.host)}</span><button class="ghost" id="so">Sign out</button></div>`;
-    $("so").onclick = () => signOut(t);
-    if (t.id === "vd" && session && session.user.email !== "preview") bindCodes(client(t.proj), data.c);
+    app.innerHTML = R[t.id](data) + (t.proj ? `<div class="foot"><span>${esc(session ? session.user.email : "")} · ${esc(t.host)}</span><button class="ghost" id="so">Sign out</button></div>` : "");
+    if ($("so")) $("so").onclick = () => signOut(t);
+    app.querySelectorAll("[data-go]").forEach((b) => (b.onclick = () => switchTab(b.dataset.go)));
+    app.querySelectorAll("details[data-more]").forEach((el) => el.addEventListener("toggle", () => store.set("more." + el.dataset.more, el.open)));
+    app.querySelectorAll("[data-copytext]").forEach((b) => (b.onclick = () => copyText(b.dataset.copytext, b)));
     if (t.id === "dev" && session && session.user.email !== "preview") bindDev(client(t.proj));
   }
 
@@ -652,6 +621,7 @@
     if (!confirm("Sign out of " + (t.proj === "outpost" ? "OB + VD" : t.name) + " on this phone?")) return;
     await client(t.proj).auth.signOut({ scope: "local" });
     TABS.filter((x) => x.proj === t.proj).forEach((x) => { delete cache[x.id]; delete stamps[x.id]; });
+    delete cache.home;
     show();
   }
 
@@ -713,7 +683,7 @@
     TABS.forEach((t) => { if (!t.noRange) delete cache[t.id]; });
     show();
   };
-  setInterval(() => { if (document.visibilityState === "visible" && !document.getElementById("lf") && !codeBusy()) show(true); }, 30000);
+  setInterval(() => { if (document.visibilityState === "visible" && !document.getElementById("lf") && !formBusy()) show(true); }, 30000);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && !document.getElementById("lf")) {
       const last = stamps[active];
